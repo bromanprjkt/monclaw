@@ -68,12 +68,13 @@ pub fn update_cmd(args: &[String]) -> Hasil<()> {
         }
         i += 1;
     }
-    let saat_ini = env!("CARGO_PKG_VERSION");
+    let saat_ini = monclaw_core::VERSI;
+    let eksplisit = versi_pilihan.is_some();
     let mut tag = match versi_pilihan { Some(v) => v, None => versi_terbaru()? };
     if !tag.starts_with('v') { tag = format!("v{tag}"); }
     println!("Versi terpasang: v{saat_ini}");
     println!("Versi rilis    : {tag}");
-    if !lebih_baru(&tag, saat_ini) && tag.trim_start_matches('v') == saat_ini {
+    if tag.trim_start_matches('v') == saat_ini || (!eksplisit && !lebih_baru(&tag, saat_ini)) {
         println!("Sudah versi terbaru.");
         return Ok(());
     }

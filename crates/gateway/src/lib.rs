@@ -138,7 +138,7 @@ fn tangani(aliran: &mut TcpStream, config: &Config, state_dir: &PathBuf,
         ("GET", "/status") => kirim_json(aliran, 200, &json!({
             "ok": true, "model": config.agents.model,
             "stateDir": state_dir.display().to_string(),
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": monclaw_core::VERSI,
             "uiDir": direktori_ui(config, state_dir).map(|d| d.display().to_string()),
         })),
         ("POST", "/chat") => {

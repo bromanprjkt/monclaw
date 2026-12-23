@@ -1071,7 +1071,7 @@ fn payload_status(ctx: &KonteksProtokol) -> Value {
     let sesi = daftar_sesi(&ctx.state_dir);
     json!({
         "ok": true,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": monclaw_core::VERSI,
         "protocol": VERSI_PROTOKOL,
         "model": methods::config_bersama(ctx).agents.model,
         "defaultAgentId": AGEN_BAWAAN,
@@ -1626,7 +1626,7 @@ impl SesiProtokol {
             "type": "hello-ok",
             "protocol": VERSI_PROTOKOL,
             "server": {
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": monclaw_core::VERSI,
                 "connId": self.conn_id,
                 "controlUiBuildSource": "bundled",
             },
@@ -1787,7 +1787,7 @@ impl SesiProtokol {
             "config.schema" => json!({
                 "schema": methods::skema_config(),
                 "uiHints": {},
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": monclaw_core::VERSI,
             }),
             "agents.list" => json!({
                 "defaultId": AGEN_BAWAAN,
@@ -1810,7 +1810,7 @@ impl SesiProtokol {
                 "identity": {"name": "MonClaw"},
             }),
             "gateway.identity.get" => json!({
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": monclaw_core::VERSI,
                 "protocol": VERSI_PROTOKOL,
                 "connId": self.conn_id,
             }),

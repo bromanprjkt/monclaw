@@ -105,7 +105,7 @@ fn jalankan(args_awal: &[String]) -> Hasil<()> {
     match perintah {
         "--help" | "-h" | "help" => { println!("{BANTUAN}"); Ok(()) }
         "--version" | "-V" | "version" => {
-            println!("monclaw {} (rust)", env!("CARGO_PKG_VERSION")); Ok(())
+            println!("monclaw {} (rust)", monclaw_core::VERSI); Ok(())
         }
         "setup" | "onboard" | "configure" | "--setup" | "--onboard" => setup::setup_cmd(sisa),
         "dashboard" => extra::dashboard_cmd(),
@@ -180,13 +180,13 @@ fn jalankan(args_awal: &[String]) -> Hasil<()> {
 fn status(args: &[String]) -> Hasil<()> {
     let config = Config::muat()?;
     if args.iter().any(|a| a == "--json") {
-        println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"),
+        println!("{}", serde_json::json!({"version": monclaw_core::VERSI,
             "profile": nama_profil_aktif(), "model": config.agents.model,
             "gateway": format!("http://{}:{}", config.gateway.host, config.gateway.port),
             "config": jalur_config()?.display().to_string()}));
         return Ok(());
     }
-    println!("{} {}", ui::judul("🦀 MonClaw"), ui::redup(&format!("{} (rust)", env!("CARGO_PKG_VERSION"))));
+    println!("{} {}", ui::judul("🦀 MonClaw"), ui::redup(&format!("{} (rust)", monclaw_core::VERSI)));
     println!("Profil aktif : {}", nama_profil_aktif());
     println!("State dir    : {}", direktori_state()?.display());
     println!("Config       : {} ({})", jalur_config()?.display(),

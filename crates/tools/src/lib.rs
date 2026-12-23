@@ -697,7 +697,7 @@ impl SesiMcp {
         sesi.minta("initialize", json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "monclaw", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "monclaw", "version": monclaw_core::VERSI},
         }))?;
         sesi.kirim(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
         Ok(sesi)

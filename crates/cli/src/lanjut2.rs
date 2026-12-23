@@ -866,7 +866,7 @@ fn acp_server() -> Hasil<()> {
                     "promptCapabilities": {"image": false, "audio": false,
                         "embeddedContext": true}},
                 "agentInfo": {"name": "monclaw",
-                    "version": env!("CARGO_PKG_VERSION")},
+                    "version": monclaw_core::VERSI},
                 "authMethods": []})),
             "authenticate" => balas(&mut out, json!({})),
             "session/new" => {
@@ -962,7 +962,7 @@ pub fn triage_cmd(args: &[String]) -> Hasil<()> {
     let mut env_terisi: Vec<String> = kunci_env(&state);
     env_terisi.sort(); env_terisi.dedup();
     let laporan = json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": monclaw_core::VERSI,
         "profile": nama_profil_aktif(),
         "stateDir": state.display().to_string(),
         "stateSizeBytes": ukuran_dir(&state),

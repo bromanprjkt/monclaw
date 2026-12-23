@@ -3361,7 +3361,7 @@ fn sistem_lain(metode: &str, params: &Value, ctx: &KonteksProtokol)
     -> Option<HasilMetode> {
     Some(match metode {
         "update.status" => Ok(json!({
-            "ok": true, "version": env!("CARGO_PKG_VERSION"),
+            "ok": true, "version": monclaw_core::VERSI,
             "updateAvailable": Value::Null,
             "checked": false,
             "reason": "gateway Rust tidak memeriksa update jaringan",
@@ -3393,7 +3393,7 @@ fn sistem_lain(metode: &str, params: &Value, ctx: &KonteksProtokol)
         "update.report" => {
             let laporan = json!({"id": id_unik("update-report"),
                 "ts": sekarang_ms(),
-                "version": env!("CARGO_PKG_VERSION"),
+                "version": monclaw_core::VERSI,
                 "note": params.get("note").cloned().unwrap_or(Value::Null)});
             ctx.registry.ubah(|dok| seksi_larik(dok, "updateRuns")
                 .push(laporan.clone()));

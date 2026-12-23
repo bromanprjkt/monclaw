@@ -2,6 +2,9 @@
 //! Semantik profil mengikuti versi TypeScript: profil "default" di
 //! ~/.monclaw, profil bernama di ~/.monclaw-<nama>.
 
+
+/// Versi MonClaw tertanam saat build (tag rilis bila ada, selain itu Cargo.toml).
+pub const VERSI: &str = env!("MONCLAW_VERSION");
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

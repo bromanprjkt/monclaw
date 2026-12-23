@@ -2284,7 +2284,7 @@ fn mcp_panggil(ctx: &KonteksProtokol, server: &str, metode: &str,
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
                     "clientInfo": {"name": "monclaw-gateway",
-                                   "version": env!("CARGO_PKG_VERSION")},
+                                   "version": monclaw_core::VERSI},
                 },
             }))?;
             let _ = baca_id(&mut pembaca, 1)?;
@@ -3034,7 +3034,7 @@ fn misc(metode: &str, params: &Value, ctx: &KonteksProtokol,
             Ok(json!({"path": rel, "entries": entries}))
         }
         "system.info" => Ok(json!({
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": monclaw_core::VERSI,
             "protocol": crate::protocol::VERSI_PROTOKOL,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,

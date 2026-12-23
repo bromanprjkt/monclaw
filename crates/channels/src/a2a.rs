@@ -201,7 +201,7 @@ pub fn buat_agent_card_a2a(nama: &str, advertised_origin: &str, agen_ids: &[&str
             "protocolBinding": "JSONRPC",
             "protocolVersion": "1.0",
         }],
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": monclaw_core::VERSI,
         "capabilities": { "streaming": false, "pushNotifications": false },
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain"],
