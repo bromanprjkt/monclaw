@@ -24,7 +24,11 @@ dilisensikan di bawah lisensi MIT. Lihat berkas `LICENSE` untuk detailnya.
   WhatsApp, Slack, Signal, Matrix, IRC, LINE, Mattermost, Google Chat,
   Feishu/Lark, Microsoft Teams, Nextcloud Talk, Synology Chat, Twitch,
   Zalo, SMS (Twilio), Nostr, dan Reef. Daemon kanal membalas pesan masuk
-  secara otomatis per sesi.
+  secara otomatis per sesi, lengkap dengan indikator "sedang mengetik"
+  selama agen memproses (Telegram `sendChatAction`, Discord typing,
+  WhatsApp typing indicator) dan menu perintah bot yang terdaftar
+  otomatis (Telegram `setMyCommands`, slash command Discord):
+  `/start`, `/help`, `/status`, `/model`, `/reset`, `/new`, `/ping`.
 - **Gateway** — server HTTP/WebSocket yang mengimplementasikan protokol
   gateway v4 (624 metode teriklankan), termasuk sesi, cron, pairing
   perangkat, persetujuan eksekusi, dan node. Gateway juga menyajikan

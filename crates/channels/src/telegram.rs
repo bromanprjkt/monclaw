@@ -12,6 +12,7 @@ use std::fmt;
 const LAYANAN: &str = "Telegram";
 const BATAS_TEKS: usize = 4096;
 
+#[derive(Clone)]
 pub struct Telegram {
     token: String,
     base_url: String,
@@ -68,6 +69,38 @@ impl Telegram {
         let v = tangani_respons(LAYANAN, req.call(), Some(&self.token))?;
         Ok((urai_pembaruan_telegram(&v)?, offset_berikutnya_telegram(&v)))
     }
+    /// Tampilkan status "sedang mengetik" di chat (sendChatAction
+    /// action=typing). Telegram menampilkannya ~5 detik atau sampai
+    /// pesan berikutnya terkirim; panggil ulang berkala selama agen
+    /// masih memproses (lihat `mulai_mengetik`).
+    pub fn kirim_aksi_mengetik(&self, chat_id: &str) -> Hasil<()> {
+        let payload = buat_payload_mengetik_telegram(chat_id)?;
+        let v = tangani_respons(
+            LAYANAN,
+            agen(&self.url("sendChatAction"))
+                .post(&self.url("sendChatAction"))
+                .send_json(payload),
+            Some(&self.token),
+        )?;
+        hasil_telegram(&v).map(|_| ())
+    }
+
+    /// Daftarkan menu perintah bot (setMyCommands) supaya pengguna
+    /// melihat daftar `/start`, `/help`, dst. saat mengetik `/` di
+    /// Telegram. Dipanggil sekali saat polling daemon mulai; kegagalan
+    /// hanya dicatat pemanggil, bot tetap membalas pesan biasa.
+    pub fn daftar_perintah(&self) -> Hasil<()> {
+        let payload = buat_payload_perintah_telegram();
+        let v = tangani_respons(
+            LAYANAN,
+            agen(&self.url("setMyCommands"))
+                .post(&self.url("setMyCommands"))
+                .send_json(payload),
+            Some(&self.token),
+        )?;
+        hasil_telegram(&v).map(|_| ())
+    }
+
 }
 
 impl Kanal for Telegram {
@@ -173,6 +206,27 @@ pub fn buat_payload_html_telegram(chat_id: &str, html: &str) -> Hasil<Value> {
         "text": html,
         "parse_mode": "HTML",
     }))
+}
+
+/// Payload sendChatAction typing untuk indikator mengetik.
+pub fn buat_payload_mengetik_telegram(chat_id: &str) -> Hasil<Value> {
+    Ok(json!({
+        "chat_id": nilai_chat_id_telegram(chat_id)?,
+        "action": "typing",
+    }))
+}
+
+/// Payload setMyCommands dari registry perintah bersama.
+pub fn buat_payload_perintah_telegram() -> Value {
+    json!({
+        "commands": crate::DAFTAR_PERINTAH_BOT
+            .iter()
+            .map(|(nama, deskripsi)| json!({
+                "command": nama,
+                "description": deskripsi,
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// Payload teks polos tanpa parse_mode (fallback parse HTML gagal).
@@ -493,6 +547,13 @@ impl Telegram {
         berhenti: &AtomicBool,
         penangan: &mut dyn PenanganPesan,
     ) -> Hasil<usize> {
+        // Menu perintah bot; gagal daftar tidak boleh mematikan polling.
+        if let Err(e) = self.daftar_perintah() {
+            eprintln!(
+                "[telegram] gagal mendaftarkan menu perintah: {} — polling tetap jalan, perintah tetap bisa diketik manual.",
+                samarkan(&e, Some(&self.token))
+            );
+        }
         let mut offset = offset_berkas.muat()?;
         let mut tertangani = 0usize;
         let mut putaran = 0usize;
@@ -507,7 +568,19 @@ impl Telegram {
             match self.ambil_pesan_long_poll(offset, opsi.timeout_detik) {
                 Ok((pesan_daftar, offset_baru)) => {
                     for pesan in &pesan_daftar {
-                        match penangan.tangani(pesan) {
+                        // Status mengetik selama agen memproses; berhenti
+                        // (drop) sebelum balasan dikirim.
+                        let hasil_tangani = {
+                            let tg = self.clone();
+                            let chat_id = pesan.chat_id.clone();
+                            let _mengetik = crate::mulai_mengetik(
+                                "telegram",
+                                Duration::from_secs(4),
+                                move || tg.kirim_aksi_mengetik(&chat_id),
+                            );
+                            penangan.tangani(pesan)
+                        };
+                        match hasil_tangani {
                             Ok(Some(balasan)) => {
                                 if let Err(e) = self.kirim(&pesan.chat_id, &balasan) {
                                     eprintln!(
@@ -588,6 +661,23 @@ mod tests {
     }
 
     #[test]
+    fn payload_mengetik_typing() {
+        let p = buat_payload_mengetik_telegram("99").unwrap();
+        assert_eq!(p, json!({ "chat_id": 99, "action": "typing" }));
+        assert!(buat_payload_mengetik_telegram("bukan id").is_err());
+    }
+
+    #[test]
+    fn payload_menu_perintah_dari_registry() {
+        let p = buat_payload_perintah_telegram();
+        let perintah = p["commands"].as_array().unwrap();
+        assert_eq!(perintah.len(), crate::DAFTAR_PERINTAH_BOT.len());
+        assert_eq!(perintah[0]["command"], "start");
+        assert!(perintah.iter().any(|c| c["command"] == "reset"));
+        assert!(perintah.iter().all(|c| !c["description"].as_str().unwrap().is_empty()));
+    }
+
+    #[test]
     fn urai_get_me_dan_kirim() {
         let v = json!({"ok": true, "result": {"id": 42, "is_bot": true,
             "first_name": "MonClaw", "username": "monclaw_bot"}});
@@ -658,10 +748,13 @@ mod tests {
     #[test]
     fn polling_loop_mock_balas_dan_simpan_offset() {
         use std::sync::atomic::AtomicBool;
-        // Putaran 1: getUpdates berisi satu pesan; lalu sendMessage balasan.
-        // Putaran 2: getUpdates kosong. Total 3 permintaan HTTP.
-        let (base, pegangan) = crate::server_mock(3, |permintaan| {
-            if permintaan.contains("/getUpdates") && permintaan.contains("offset=14") {
+        // Putaran 1: getUpdates berisi satu pesan; sendChatAction typing;
+        // lalu sendMessage balasan. Putaran 2: getUpdates kosong.
+        // Total 4 permintaan HTTP.
+        let (base, pegangan) = crate::server_mock(5, |permintaan| {
+            if permintaan.contains("/setMyCommands") {
+                (200, r#"{"ok":true,"result":true}"#.to_string())
+            } else if permintaan.contains("/getUpdates") && permintaan.contains("offset=14") {
                 (200, r#"{"ok":true,"result":[]}"#.to_string())
             } else if permintaan.contains("/getUpdates") {
                 (
@@ -669,6 +762,8 @@ mod tests {
                     r#"{"ok":true,"result":[{"update_id":13,"message":{"message_id":5,"text":"halo mon","from":{"id":99,"username":"emman"},"chat":{"id":99,"type":"private"}}}]}"#
                         .to_string(),
                 )
+            } else if permintaan.contains("/sendChatAction") {
+                (200, r#"{"ok":true,"result":true}"#.to_string())
             } else if permintaan.contains("/sendMessage") {
                 (200, r#"{"ok":true,"result":{"message_id":6}}"#.to_string())
             } else {
@@ -698,22 +793,33 @@ mod tests {
         assert_eq!(diterima, ["halo mon"]);
         assert_eq!(berkas.muat().unwrap(), Some(14));
         let permintaan = pegangan.join().unwrap();
-        assert_eq!(permintaan.len(), 3);
-        assert!(permintaan[0].contains("timeout=1"), "{}", permintaan[0]);
-        assert!(permintaan[1].contains("/sendMessage"), "{}", permintaan[1]);
-        assert!(permintaan[1].contains("halo juga, emman"), "{}", permintaan[1]);
+        assert_eq!(permintaan.len(), 5);
+        // Menu perintah didaftarkan sekali saat polling mulai.
+        assert!(permintaan[0].contains("/setMyCommands"), "{}", permintaan[0]);
+        assert!(permintaan[0].contains(r#""command":"start""#), "{}", permintaan[0]);
+        assert!(permintaan[1].contains("timeout=1"), "{}", permintaan[1]);
+        // Indikator mengetik dikirim sebelum penangan/balasan.
+        assert!(permintaan[2].contains("/sendChatAction"), "{}", permintaan[2]);
+        assert!(permintaan[2].contains(r#""action":"typing""#), "{}", permintaan[2]);
+        assert!(permintaan[3].contains("/sendMessage"), "{}", permintaan[3]);
+        assert!(permintaan[3].contains("halo juga, emman"), "{}", permintaan[3]);
         // Putaran kedua memakai offset tersimpan.
-        assert!(permintaan[2].contains("offset=14"), "{}", permintaan[2]);
+        assert!(permintaan[4].contains("offset=14"), "{}", permintaan[4]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn polling_galat_penangan_tidak_membunuh_loop_offset_maju() {
         use std::sync::atomic::AtomicBool;
-        // getUpdates 1 pesan -> penangan gagal -> pemberitahuan sendMessage
-        // -> putaran 2 getUpdates kosong. Loop harus tetap hidup.
-        let (base, pegangan) = crate::server_mock(3, |permintaan| {
-            if permintaan.contains("/sendMessage") {
+        // getUpdates 1 pesan -> sendChatAction -> penangan gagal ->
+        // pemberitahuan sendMessage -> putaran 2 getUpdates kosong.
+        // Loop harus tetap hidup.
+        let (base, pegangan) = crate::server_mock(5, |permintaan| {
+            if permintaan.contains("/setMyCommands") {
+                (200, r#"{"ok":true,"result":true}"#.to_string())
+            } else if permintaan.contains("/sendChatAction") {
+                (200, r#"{"ok":true,"result":true}"#.to_string())
+            } else if permintaan.contains("/sendMessage") {
                 (200, r#"{"ok":true,"result":{"message_id":9}}"#.to_string())
             } else if permintaan.contains("offset=2") {
                 (200, r#"{"ok":true,"result":[]}"#.to_string())
@@ -742,8 +848,9 @@ mod tests {
         assert_eq!(jumlah, 1);
         assert_eq!(berkas.muat().unwrap(), Some(2));
         let permintaan = pegangan.join().unwrap();
-        assert!(permintaan[1].contains("/sendMessage"), "{}", permintaan[1]);
-        assert!(permintaan[1].contains("gagal memproses"), "{}", permintaan[1]);
+        assert!(permintaan[2].contains("/sendChatAction"), "{}", permintaan[2]);
+        assert!(permintaan[3].contains("/sendMessage"), "{}", permintaan[3]);
+        assert!(permintaan[3].contains("gagal memproses"), "{}", permintaan[3]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -18,6 +18,7 @@ use std::fmt;
 const LAYANAN: &str = "WhatsApp";
 const BATAS_TEKS: usize = 4096;
 
+#[derive(Clone)]
 pub struct WhatsApp {
     token: String,
     phone_number_id: String,
@@ -72,6 +73,19 @@ impl WhatsApp {
         };
         req.set("Authorization", &format!("Bearer {}", self.token))
     }
+    /// Tandai pesan masuk sebagai terbaca sekaligus tampilkan status
+    /// "sedang mengetik" ke pengirimnya (typing indicator Cloud API:
+    /// status=read + typing_indicator). Meta menampilkannya sampai
+    /// ~25 detik atau sampai balasan terkirim; panggil ulang berkala
+    /// selama agen masih memproses (lihat `mulai_mengetik`).
+    /// `message_id` adalah id pesan masuk (wamid...) dari webhook.
+    pub fn tandai_mengetik(&self, message_id: &str) -> Hasil<()> {
+        let payload = buat_payload_mengetik_whatsapp(message_id)?;
+        let req = self.permintaan("POST", &format!("/{}/messages", self.phone_number_id));
+        let v = tangani_respons(LAYANAN, req.send_json(payload), Some(&self.token))?;
+        periksa_galat_whatsapp(&v)
+    }
+
 }
 
 impl Kanal for WhatsApp {
@@ -136,6 +150,21 @@ pub fn buat_payload_kirim_whatsapp(tujuan: &str, teks: &str) -> Hasil<Value> {
         "to": normalisasi_nomor_whatsapp(tujuan)?,
         "type": "text",
         "text": { "body": teks }
+    }))
+}
+
+/// Payload typing indicator WhatsApp: menandai pesan masuk terbaca
+/// (centang biru) dan menampilkan "sedang mengetik" ke pengirimnya.
+pub fn buat_payload_mengetik_whatsapp(message_id: &str) -> Hasil<Value> {
+    let message_id = message_id.trim();
+    if message_id.is_empty() {
+        return Err("message_id WhatsApp kosong; indikator mengetik butuh id pesan masuk.".into());
+    }
+    Ok(json!({
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": message_id,
+        "typing_indicator": { "type": "text" }
     }))
 }
 
@@ -648,7 +677,23 @@ pub fn tangani_permintaan_webhook_whatsapp(
                 Err(pesan) => return ResponsHttp::teks(400, pesan),
             };
             for pesan in &pesan_daftar {
-                match penangan.tangani(pesan) {
+                // Status mengetik selama agen memproses (butuh id pesan
+                // masuk + kredensial pengirim); berhenti (drop) sebelum
+                // balasan dikirim.
+                let hasil_tangani = match pengirim_balasan {
+                    Some(wa) if !pesan.id.is_empty() => {
+                        let wa = wa.clone();
+                        let message_id = pesan.id.clone();
+                        let _mengetik = crate::mulai_mengetik(
+                            "whatsapp",
+                            std::time::Duration::from_secs(20),
+                            move || wa.tandai_mengetik(&message_id),
+                        );
+                        penangan.tangani(pesan)
+                    }
+                    _ => penangan.tangani(pesan),
+                };
+                match hasil_tangani {
                     Ok(Some(balasan)) => {
                         if let Some(wa) = pengirim_balasan {
                             if let Err(e) = wa.kirim(&pesan.chat_id, &balasan) {
@@ -936,6 +981,53 @@ mod tests {
         assert!(verifikasi_tanda_tangan_whatsapp("app-secret", b"diubah", Some(&tanda)).is_err());
         assert!(verifikasi_tanda_tangan_whatsapp("app-secret", badan, None).is_err());
         assert!(verifikasi_tanda_tangan_whatsapp("app-secret", badan, Some("abc")).is_err());
+    }
+
+#[test]
+    fn payload_mengetik_dan_webhook_mengetik_sebelum_balas() {
+        let p = buat_payload_mengetik_whatsapp("wamid.1").unwrap();
+        assert_eq!(
+            p,
+            json!({
+                "messaging_product": "whatsapp",
+                "status": "read",
+                "message_id": "wamid.1",
+                "typing_indicator": { "type": "text" }
+            })
+        );
+        assert!(buat_payload_mengetik_whatsapp("  ").is_err());
+
+        // Webhook POST dengan pengirim balasan: typing indicator dulu,
+        // baru balasan teks.
+        let (base, pegangan) = crate::server_mock(2, |_| {
+            (200, r#"{"messages":[{"id":"wamid.2"}]}"#.to_string())
+        });
+        let wa = WhatsApp::baru("token-uji", "123456").unwrap().dengan_base_url(base);
+        let konfig = KonfigWebhookWhatsApp {
+            token_verifikasi: "tokenku".into(),
+            app_secret: None,
+            jalur: "/webhook".into(),
+        };
+        let badan = r#"{"entry":[{"changes":[{"value":{"messages":[{"from":"6281234567890","id":"wamid.1","type":"text","text":{"body":"halo mon"}}]}}]}]}"#;
+        let permintaan = crate::server_http::PermintaanHttp {
+            metode: "POST".into(),
+            jalur: "/webhook".into(),
+            kueri: String::new(),
+            header: vec![],
+            badan: badan.as_bytes().to_vec(),
+        };
+        let mut penangan = |_: &PesanMasuk| Ok(Some("halo juga".to_string()));
+        let respons = tangani_permintaan_webhook_whatsapp(
+            &konfig,
+            Some(&wa),
+            &permintaan,
+            &mut penangan,
+        );
+        assert_eq!(respons.status, 200);
+        let terkirim = pegangan.join().unwrap();
+        assert!(terkirim[0].contains(r#""typing_indicator""#), "{}", terkirim[0]);
+        assert!(terkirim[0].contains(r#""message_id":"wamid.1""#), "{}", terkirim[0]);
+        assert!(terkirim[1].contains("halo juga"), "{}", terkirim[1]);
     }
 
     #[test]

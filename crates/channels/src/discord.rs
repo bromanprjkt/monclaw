@@ -14,6 +14,7 @@ use std::fmt;
 const LAYANAN: &str = "Discord";
 const BATAS_TEKS: usize = 2000;
 
+#[derive(Clone)]
 pub struct Discord {
     token: String,
     base_url: String,
@@ -55,6 +56,7 @@ impl Discord {
         let url = format!("{}{}", self.base_url, jalur);
         let req = match metode {
             "POST" => agen(&url).post(&url),
+            "PUT" => agen(&url).put(&url),
             _ => agen(&url).get(&url),
         };
         req.set("Authorization", &format!("Bot {}", self.token))
@@ -72,6 +74,85 @@ impl Discord {
         let v = tangani_respons(LAYANAN, req.call(), Some(&self.token))?;
         urai_pesan_discord(&v)
     }
+    /// Tampilkan status "sedang mengetik" di channel (POST
+    /// /channels/{id}/typing). Discord menampilkannya ~10 detik atau
+    /// sampai pesan berikutnya terkirim; panggil ulang berkala selama
+    /// agen masih memproses (lihat `mulai_mengetik`). Respons suksesnya
+    /// 204 tanpa badan, jadi tidak lewat `tangani_respons` (JSON).
+    pub fn kirim_mengetik(&self, channel_id: &str) -> Hasil<()> {
+        let channel_id = pastikan_id_numerik(LAYANAN, "Channel id", channel_id)?;
+        let req = self.permintaan("POST", &format!("/channels/{channel_id}/typing"));
+        match req.call() {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(kode, resp)) => Err(crate::galat_status(
+                LAYANAN,
+                kode,
+                &resp.into_string().unwrap_or_default(),
+                Some(&self.token),
+            )),
+            Err(lain) => Err(format!(
+                "{LAYANAN} gagal dihubungi: {}",
+                crate::samarkan(&lain.to_string(), Some(&self.token))
+            )),
+        }
+    }
+
+    /// Daftarkan slash command global bot (PUT
+    /// /applications/{id}/commands, bulk overwrite dari registry
+    /// bersama) supaya `/start`, `/help`, dst. muncul di menu `/`
+    /// Discord. Id aplikasi = id pengguna bot dari /users/@me.
+    /// Catatan: perintah global bisa butuh sampai ~1 jam menyebar ke
+    /// semua server. Kegagalan hanya dicatat pemanggil.
+    pub fn daftar_perintah_slash(&self) -> Hasil<()> {
+        let req = self.permintaan("GET", "/users/@me");
+        let v = tangani_respons(LAYANAN, req.call(), Some(&self.token))?;
+        periksa_galat_discord(&v)?;
+        let app_id = v
+            .get("id")
+            .and_then(id_ke_string)
+            .ok_or_else(|| "Respons Discord /users/@me tanpa id aplikasi.".to_string())?;
+        let req = self.permintaan("PUT", &format!("/applications/{app_id}/commands"));
+        let v = tangani_respons(
+            LAYANAN,
+            req.send_json(buat_payload_perintah_discord()),
+            Some(&self.token),
+        )?;
+        periksa_galat_discord(&v)
+    }
+
+    /// Balas interaksi slash command (POST
+    /// /interactions/{id}/{token}/callback, type 4 = pesan langsung).
+    /// Harus terkirim <3 detik sejak interaksi diterima; perintah bot
+    /// tidak memanggil LLM jadi cukup cepat. `sembunyi` = ephemeral,
+    /// hanya terlihat pemanggil perintah.
+    pub fn balas_interaksi(
+        &self,
+        interaksi_id: &str,
+        token_interaksi: &str,
+        teks: &str,
+        sembunyi: bool,
+    ) -> Hasil<()> {
+        let payload = buat_payload_callback_interaksi(teks, sembunyi);
+        let req = self.permintaan(
+            "POST",
+            &format!("/interactions/{interaksi_id}/{token_interaksi}/callback"),
+        );
+        match req.send_json(payload) {
+            // Suksesnya 204 tanpa badan.
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(kode, resp)) => Err(crate::galat_status(
+                LAYANAN,
+                kode,
+                &resp.into_string().unwrap_or_default(),
+                Some(&self.token),
+            )),
+            Err(lain) => Err(format!(
+                "{LAYANAN} gagal dihubungi: {}",
+                crate::samarkan(&lain.to_string(), Some(&self.token))
+            )),
+        }
+    }
+
 }
 
 impl Kanal for Discord {
@@ -331,6 +412,99 @@ pub fn urai_pesan_gateway(d: &Value) -> Option<PesanMasuk> {
     })
 }
 
+/// Payload bulk-overwrite slash command dari registry bersama.
+/// `/model` membawa opsi teks opsional `nama` (provider/model).
+pub fn buat_payload_perintah_discord() -> Value {
+    Value::Array(
+        crate::DAFTAR_PERINTAH_BOT
+            .iter()
+            .map(|(nama, deskripsi)| {
+                let mut perintah = json!({
+                    "name": nama,
+                    "description": deskripsi,
+                    "type": 1,
+                });
+                if *nama == "model" {
+                    perintah["options"] = json!([{
+                        "name": "nama",
+                        "description": "Model baru, format provider/model (kosongkan untuk melihat model aktif)",
+                        "type": 3,
+                        "required": false,
+                    }]);
+                }
+                perintah
+            })
+            .collect(),
+    )
+}
+
+/// Payload callback interaksi: type 4 (CHANNEL_MESSAGE_WITH_SOURCE).
+/// Teks dipotong ke batas Discord 2000 karakter.
+pub fn buat_payload_callback_interaksi(teks: &str, sembunyi: bool) -> Value {
+    let mut data = json!({
+        "content": teks.chars().take(BATAS_TEKS).collect::<String>(),
+    });
+    if sembunyi {
+        data["flags"] = json!(64);
+    }
+    json!({ "type": 4, "data": data })
+}
+
+/// Interaksi slash command terurai dari dispatch INTERACTION_CREATE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InteraksiDiscord {
+    pub id: String,
+    pub token: String,
+    /// Pesan setara teks perintah, mis. "/model openai/gpt-4o",
+    /// supaya penangan perintah yang sama bisa memprosesnya.
+    pub pesan: PesanMasuk,
+}
+
+/// Urai dispatch INTERACTION_CREATE (type 2 = application command).
+/// None untuk interaksi lain (ping, komponen, autocomplete).
+pub fn urai_interaksi_gateway(d: &Value) -> Option<InteraksiDiscord> {
+    if d.get("type").and_then(|x| x.as_i64()) != Some(2) {
+        return None;
+    }
+    let data = d.get("data")?;
+    let nama = data.get("name").and_then(|x| x.as_str())?;
+    let mut teks = format!("/{nama}");
+    if let Some(opsi) = data.get("options").and_then(|o| o.as_array()) {
+        for o in opsi {
+            if let Some(nilai) = o.get("value").and_then(|v| v.as_str()) {
+                if !nilai.trim().is_empty() {
+                    teks.push(' ');
+                    teks.push_str(nilai.trim());
+                }
+            }
+        }
+    }
+    let channel_id = d.get("channel_id").and_then(id_ke_string)?;
+    let pengguna = d
+        .get("member")
+        .and_then(|m| m.get("user"))
+        .or_else(|| d.get("user"));
+    let pengirim = pengguna
+        .and_then(|u| {
+            u.get("username")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| u.get("id").and_then(id_ke_string))
+        })
+        .unwrap_or_else(|| "tidak diketahui".to_string());
+    Some(InteraksiDiscord {
+        id: d.get("id").and_then(id_ke_string)?,
+        token: d.get("token").and_then(|x| x.as_str())?.to_string(),
+        pesan: PesanMasuk {
+            kanal: "discord".into(),
+            pengirim,
+            chat_id: channel_id,
+            teks,
+            id: d.get("id").and_then(id_ke_string).unwrap_or_default(),
+        },
+    })
+}
+
 /// Pengaturan loop Gateway.
 #[derive(Debug, Clone)]
 pub struct OpsiGatewayDiscord {
@@ -421,6 +595,18 @@ impl KlienGatewayDiscord {
         berhenti: &AtomicBool,
         penangan: &mut dyn PenanganPesan,
     ) -> Hasil<(SesiGatewayDiscord, usize)> {
+        // Menu slash command; gagal daftar tidak boleh mematikan gateway.
+        match Discord::baru(&self.token).map(|d| d.dengan_base_url(&self.base_rest_url)) {
+            Ok(rest) => {
+                if let Err(e) = rest.daftar_perintah_slash() {
+                    eprintln!(
+                        "[discord] gagal mendaftarkan slash command: {} — gateway tetap jalan, perintah tetap bisa diketik sebagai pesan.",
+                        crate::samarkan(&e, Some(&self.token))
+                    );
+                }
+            }
+            Err(e) => eprintln!("[discord] gagal menyiapkan REST untuk slash command: {e}"),
+        }
         let mut tertangani = 0usize;
         let mut sambung_ulang = 0usize;
         loop {
@@ -635,7 +821,25 @@ impl KlienGatewayDiscord {
                     }
                     Some("MESSAGE_CREATE") => {
                         if let Some(pesan) = urai_pesan_gateway(&peristiwa.d) {
-                            match penangan.tangani(&pesan) {
+                            // Status mengetik selama agen memproses;
+                            // berhenti (drop) sebelum balasan dikirim.
+                            let hasil_tangani = {
+                                let rest = Discord::baru(&self.token)
+                                    .map(|d| d.dengan_base_url(&self.base_rest_url));
+                                match rest {
+                                    Ok(rest) => {
+                                        let channel_id = pesan.chat_id.clone();
+                                        let _mengetik = crate::mulai_mengetik(
+                                            "discord",
+                                            Duration::from_secs(8),
+                                            move || rest.kirim_mengetik(&channel_id),
+                                        );
+                                        penangan.tangani(&pesan)
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            };
+                            match hasil_tangani {
                                 Ok(Some(balasan)) => {
                                     let rest = match Discord::baru(&self.token) {
                                         Ok(d) => d.dengan_base_url(&self.base_rest_url),
@@ -647,6 +851,34 @@ impl KlienGatewayDiscord {
                                 }
                                 Ok(None) => {}
                                 Err(e) => return HasilKoneksi::Fatal(e),
+                            }
+                            *tertangani += 1;
+                        }
+                    }
+                    Some("INTERACTION_CREATE") => {
+                        if let Some(interaksi) = urai_interaksi_gateway(&peristiwa.d) {
+                            let rest = match Discord::baru(&self.token) {
+                                Ok(d) => d.dengan_base_url(&self.base_rest_url),
+                                Err(e) => return HasilKoneksi::Fatal(e),
+                            };
+                            // Perintah bot tidak memanggil LLM, jadi
+                            // callback <3 detik terpenuhi tanpa defer.
+                            let (teks, sembunyi) = match penangan.tangani(&interaksi.pesan) {
+                                Ok(Some(balasan)) => (balasan, false),
+                                Ok(None) => ("Perintah tidak dikenal. Ketik /help ya.".into(), true),
+                                Err(e) => (format!("Maaf, perintah gagal: {e}"), true),
+                            };
+                            if let Err(e) = rest.balas_interaksi(
+                                &interaksi.id,
+                                &interaksi.token,
+                                &teks,
+                                sembunyi,
+                            ) {
+                                eprintln!(
+                                    "[discord] gagal membalas interaksi {}: {}",
+                                    interaksi.pesan.teks,
+                                    crate::samarkan(&e, Some(&self.token))
+                                );
                             }
                             *tertangani += 1;
                         }
@@ -866,11 +1098,31 @@ mod tests {
         (format!("ws://{alamat}"), pegangan)
     }
 
+/// Mock REST Discord: GET /users/@me + PUT commands (registrasi
+    /// slash) + POST typing, sesuai urutan gateway memanggilnya.
+    fn server_rest_mock() -> (String, std::thread::JoinHandle<Vec<String>>) {
+        crate::server_mock(3, |permintaan| {
+            if permintaan.contains("/users/@me") {
+                (200, r#"{"id":"42","username":"monclaw"}"#.to_string())
+            } else if permintaan.contains("/applications/42/commands") {
+                (200, "[]".to_string())
+            } else if permintaan.contains("/typing") {
+                (204, String::new())
+            } else {
+                (404, r#"{"message":"tidak dikenal","code":0}"#.to_string())
+            }
+        })
+    }
+
     #[test]
     fn gateway_mock_identify_hello_pesan_heartbeat() {
         use std::sync::atomic::AtomicBool;
         let (url, pegangan) = server_gateway_mock(false);
-        let klien = KlienGatewayDiscord::baru("token-uji").unwrap().dengan_url(url);
+        let (base_rest, pegangan_rest) = server_rest_mock();
+        let klien = KlienGatewayDiscord::baru("token-uji")
+            .unwrap()
+            .dengan_url(url)
+            .dengan_base_rest_url(base_rest);
         let opsi = OpsiGatewayDiscord {
             maks_pesan: Some(1),
             maks_sambung_ulang: Some(0),
@@ -897,6 +1149,12 @@ mod tests {
         assert_eq!(frame.len(), 2, "identify + heartbeat: {frame:?}");
         assert_eq!(frame[1]["op"], 1);
         assert_eq!(frame[1]["d"], 1, "heartbeat membawa seq READY");
+        let rest = pegangan_rest.join().unwrap();
+        assert!(rest[0].contains("/users/@me"), "{}", rest[0]);
+        assert!(rest[1].contains("PUT /applications/42/commands"), "{}", rest[1]);
+        assert!(rest[1].contains(r#""name":"start""#), "{}", rest[1]);
+        // Indikator mengetik sebelum penangan memproses pesan.
+        assert!(rest[2].contains("POST /channels/333/typing"), "{}", rest[2]);
     }
 
     #[test]
@@ -909,7 +1167,11 @@ mod tests {
             resume_gateway_url: None,
             seq: Some(4),
         };
-        let klien = KlienGatewayDiscord::baru("token-uji").unwrap().dengan_url(url);
+        let (base_rest, pegangan_rest) = server_rest_mock();
+        let klien = KlienGatewayDiscord::baru("token-uji")
+            .unwrap()
+            .dengan_url(url)
+            .dengan_base_rest_url(base_rest);
         let opsi = OpsiGatewayDiscord {
             maks_pesan: Some(1),
             maks_sambung_ulang: Some(0),
@@ -924,6 +1186,7 @@ mod tests {
         assert_eq!(sesi.session_id.as_deref(), Some("sesi-lama"));
         assert_eq!(sesi.seq, Some(6));
         let frame = pegangan.join().unwrap();
+        assert_eq!(pegangan_rest.join().unwrap().len(), 3);
         assert_eq!(frame[0]["op"], 6, "frame pertama harus resume: {frame:?}");
         assert_eq!(frame[0]["d"]["session_id"], "sesi-lama");
         assert_eq!(frame[0]["d"]["seq"], 4);

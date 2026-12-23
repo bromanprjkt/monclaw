@@ -37,14 +37,113 @@ pub fn rencana_kanal(ambil: impl Fn(&str) -> Option<String>)
     ]
 }
 
+/// Id sesi per chat kanal: "telegram-99", "discord-333", dst.
+pub fn id_sesi_kanal(pesan: &monclaw_channels::PesanMasuk) -> String {
+    format!("{}-{}", pesan.kanal, pesan.chat_id)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect()
+}
+
+/// Tangani perintah bot (`/start`, `/help`, `/status`, `/model`,
+/// `/reset`, `/new`, `/ping`) tanpa memanggil LLM. Mengembalikan:
+/// - `Ok(Some(teks))` balasan perintah,
+/// - `Ok(None)` perintah tak dikenal yang disebut untuk bot lain
+///   (`/foo@botlain` di grup) — diam saja,
+/// - `Err(..)` bukan perintah; pemanggil lanjut ke agen seperti biasa.
+///
+/// `/model provider/model` mengganti model di config (tersimpan ke
+/// berkas config) dan berlaku untuk pesan berikutnya.
+pub fn tangani_perintah_bot(
+    pesan: &monclaw_channels::PesanMasuk,
+    config: &Config,
+    state: &PathBuf,
+) -> Hasil<Option<String>> {
+    let perintah = monclaw_channels::urai_perintah_bot(&pesan.teks)
+        .ok_or_else(|| "bukan perintah".to_string())?;
+    let id_sesi = id_sesi_kanal(pesan);
+    let balasan = match perintah.nama.as_str() {
+        "start" => format!(
+            "Halo {}! Saya MonClaw, agen AI pribadimu. Kirim pesan apa saja, atau ketik /help untuk daftar perintah.",
+            pesan.pengirim
+        ),
+        "help" => monclaw_channels::teks_bantuan_bot(),
+        "ping" => "pong 🏓".to_string(),
+        "status" => {
+            let sesi = Sesi::muat(state, &id_sesi);
+            format!(
+                "MonClaw v{} jalan.\nKanal: {}\nModel: {}\nSesi: {} ({} pesan)",
+                monclaw_core::VERSI,
+                pesan.kanal,
+                config.agents.model,
+                id_sesi,
+                sesi.messages.len()
+            )
+        }
+        "model" => {
+            if perintah.argumen.is_empty() {
+                let mut teks = format!("Model aktif: {}", config.agents.model);
+                let dikenal: Vec<String> = config
+                    .models
+                    .providers
+                    .iter()
+                    .flat_map(|(provider, p)| {
+                        p.models.iter().map(move |m| format!("{provider}/{m}"))
+                    })
+                    .collect();
+                if !dikenal.is_empty() {
+                    teks.push_str(&format!("\nModel dikenal: {}", dikenal.join(", ")));
+                }
+                teks.push_str("\nGanti dengan /model provider/model, mis. /model openai/gpt-4o");
+                teks
+            } else {
+                let baru = perintah.argumen.trim();
+                if !baru.contains('/') || baru.chars().any(char::is_whitespace) {
+                    format!("Format model harus provider/model, mis. /model openai/gpt-4o (bukan {baru:?}).")
+                } else {
+                    let mut config_baru = config.clone();
+                    config_baru.agents.model = baru.to_string();
+                    match monclaw_core::jalur_config()
+                        .and_then(|jalur| config_baru.simpan_ke(&jalur))
+                    {
+                        Ok(()) => format!("Model diganti ke {baru}. Berlaku mulai pesan berikutnya."),
+                        Err(e) => format!("Gagal menyimpan model baru: {e}"),
+                    }
+                }
+            }
+        }
+        "reset" | "new" => {
+            let jalur = Sesi::jalur(state, &id_sesi);
+            match std::fs::remove_file(&jalur) {
+                Ok(()) => "Sesi direset. Kita mulai dari awal ya.".to_string(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    "Sesi memang masih kosong. Kita mulai dari awal ya.".to_string()
+                }
+                Err(e) => format!("Gagal mereset sesi: {e}"),
+            }
+        }
+        lain => {
+            if perintah.disebut {
+                // /perintah@botlain di grup: bukan untuk kita.
+                return Ok(None);
+            }
+            format!("Perintah /{lain} tidak dikenal. Ketik /help untuk daftar perintah.")
+        }
+    };
+    Ok(Some(balasan))
+}
+
 fn penangan(config: Config, state: PathBuf)
     -> impl FnMut(&monclaw_channels::PesanMasuk) -> Hasil<Option<String>>
 {
     move |pesan| {
+        // Muat ulang config per pesan supaya /model langsung berlaku.
+        let config = Config::muat().unwrap_or_else(|_| config.clone());
+        if monclaw_channels::urai_perintah_bot(&pesan.teks).is_some() {
+            return tangani_perintah_bot(pesan, &config, &state);
+        }
         let agen = Agen::dari_config(&config, &state)?;
-        let id: String = format!("{}-{}", pesan.kanal, pesan.chat_id)
-            .chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-            .collect();
+        let id = id_sesi_kanal(pesan);
         let mut sesi = Sesi::muat(&state, &id);
         let h = agen.putaran(&mut sesi, &pesan.teks)?;
         sesi.simpan(&state)?;
@@ -153,6 +252,50 @@ mod tests {
     fn opt_out_mematikan_semua() {
         assert!(rencana(&[("MONCLAW_GATEWAY_CHANNELS", "0"),
             ("TELEGRAM_BOT_TOKEN", "x")]).is_empty());
+    }
+
+#[test]
+    fn perintah_bot_start_help_status_model_reset() {
+        let state = std::env::temp_dir()
+            .join(format!("monclaw-perintah-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let config = Config::default();
+        let pesan = |teks: &str| monclaw_channels::PesanMasuk {
+            kanal: "telegram".into(),
+            pengirim: "emman".into(),
+            chat_id: "99".into(),
+            teks: teks.into(),
+            id: "1".into(),
+        };
+        let jawab = |teks: &str| {
+            tangani_perintah_bot(&pesan(teks), &config, &state)
+                .unwrap()
+                .unwrap()
+        };
+        assert!(jawab("/start").contains("Halo emman"));
+        assert!(jawab("/help").contains("/status"));
+        assert!(jawab("/ping").contains("pong"));
+        let status = jawab("/status");
+        assert!(status.contains("telegram") && status.contains(&config.agents.model), "{status}");
+        assert!(jawab("/model").contains(&config.agents.model));
+        assert!(jawab("/model tanpa-garis").contains("provider/model"));
+        assert!(jawab("/aneh").contains("tidak dikenal"));
+        // Perintah bot lain di grup: diam.
+        assert_eq!(
+            tangani_perintah_bot(&pesan("/aneh@botlain"), &config, &state).unwrap(),
+            None
+        );
+        // Bukan perintah: galat, pemanggil lanjut ke agen.
+        assert!(tangani_perintah_bot(&pesan("halo mon"), &config, &state).is_err());
+        // /reset menghapus berkas sesi.
+        let sesi = Sesi::baru("telegram-99");
+        sesi.simpan(&state).unwrap();
+        assert!(Sesi::jalur(&state, "telegram-99").exists());
+        assert!(jawab("/reset").contains("direset"));
+        assert!(!Sesi::jalur(&state, "telegram-99").exists());
+        assert!(jawab("/new").contains("mulai dari awal"));
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

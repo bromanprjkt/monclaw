@@ -118,6 +118,142 @@ where
     }
 }
 
+/// Penjaga indikator "sedang mengetik" selama penangan memproses pesan.
+/// Indikator tiap kanal kedaluwarsa sendiri (Telegram ~5 detik, Discord
+/// ~10 detik, WhatsApp ~25 detik), jadi selama penjaga ini hidup ia
+/// dikirim ulang berkala di utas latar. Drop = berhenti + tunggu utas
+/// selesai, jadi tidak ada kiriman mengetik yang menyusul setelah
+/// balasan terkirim.
+pub struct PenjagaMengetik {
+    berhenti: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pegangan: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PenjagaMengetik {
+    fn drop(&mut self) {
+        self.berhenti
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(pegangan) = self.pegangan.take() {
+            let _ = pegangan.join();
+        }
+    }
+}
+
+/// Mulai indikator mengetik: kiriman pertama dilakukan sinkron supaya
+/// status langsung terlihat begitu pesan diterima (dan urutannya pasti
+/// sebelum balasan), lalu diulang tiap `interval` di utas latar sampai
+/// penjaga di-drop. Kegagalan mengetik tidak pernah menggagalkan
+/// balasan: dicatat sekali ke stderr, lalu penjaga berhenti mencoba
+/// (mis. bot tidak punya izin di chat itu — mengulanginya hanya spam).
+pub fn mulai_mengetik<F>(label: &'static str, interval: Duration, kirim: F) -> PenjagaMengetik
+where
+    F: Fn() -> Hasil<()> + Send + 'static,
+{
+    let berhenti = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Err(e) = kirim() {
+        eprintln!("[{label}] indikator mengetik gagal: {e} — balasan tetap diproses.");
+        return PenjagaMengetik {
+            berhenti,
+            pegangan: None,
+        };
+    }
+    let berhenti_utas = berhenti.clone();
+    let pegangan = std::thread::spawn(move || loop {
+        // Tidur sepotong-sepotong supaya Drop cepat terasa.
+        let mut sisa = interval;
+        while !sisa.is_zero() {
+            if berhenti_utas.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let potong = sisa.min(Duration::from_millis(100));
+            std::thread::sleep(potong);
+            sisa -= potong;
+        }
+        if berhenti_utas.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if let Err(e) = kirim() {
+            eprintln!("[{label}] indikator mengetik gagal diulang: {e} — berhenti mencoba.");
+            return;
+        }
+    });
+    PenjagaMengetik {
+        berhenti,
+        pegangan: Some(pegangan),
+    }
+}
+
+/// Daftar perintah bot yang didaftarkan ke menu Telegram
+/// (setMyCommands) dan slash command Discord. Nama tanpa garis miring,
+/// huruf kecil; deskripsi singkat Bahasa Indonesia.
+pub const DAFTAR_PERINTAH_BOT: &[(&str, &str)] = &[
+    ("start", "Mulai dan sapa MonClaw"),
+    ("help", "Lihat daftar perintah"),
+    ("status", "Status bot, model, dan sesi ini"),
+    ("model", "Lihat atau ganti model AI"),
+    ("reset", "Hapus riwayat sesi ini, mulai baru"),
+    ("new", "Mulai sesi baru (sama seperti /reset)"),
+    ("ping", "Cek bot hidup"),
+];
+
+/// Satu perintah bot yang terurai dari teks pesan, mis. `/model
+/// openai/gpt-4o` atau `/status@monclaw_bot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PerintahBot {
+    /// Nama perintah huruf kecil tanpa garis miring, mis. "status".
+    pub nama: String,
+    /// Sisa teks setelah perintah (boleh kosong).
+    pub argumen: String,
+    /// True bila ditulis `/perintah@namabot` (penyebutan eksplisit,
+    /// lazim di grup Telegram). Perintah tak dikenal yang disebut
+    /// begini kemungkinan milik bot lain: abaikan, jangan dibalas.
+    pub disebut: bool,
+}
+
+/// Urai teks pesan menjadi perintah bot. None bila bukan perintah
+/// (tidak diawali `/` atau nama perintah tidak valid).
+pub fn urai_perintah_bot(teks: &str) -> Option<PerintahBot> {
+    let teks = teks.trim();
+    let sisa = teks.strip_prefix('/')?;
+    let (kata, argumen) = match sisa.split_once(char::is_whitespace) {
+        Some((k, a)) => (k, a.trim()),
+        None => (sisa, ""),
+    };
+    let (nama, disebut) = match kata.split_once('@') {
+        Some((n, bot)) if !bot.is_empty() => (n, true),
+        _ => (kata, false),
+    };
+    let nama = nama.to_ascii_lowercase();
+    if nama.is_empty()
+        || !nama
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(PerintahBot {
+        nama,
+        argumen: argumen.to_string(),
+        disebut,
+    })
+}
+
+/// True bila nama perintah dikenal MonClaw.
+pub fn perintah_bot_dikenal(nama: &str) -> bool {
+    DAFTAR_PERINTAH_BOT.iter().any(|(n, _)| *n == nama)
+}
+
+/// Teks bantuan `/help`: daftar perintah dari registry yang sama
+/// dengan yang didaftarkan ke menu kanal.
+pub fn teks_bantuan_bot() -> String {
+    let mut teks = String::from("Perintah yang bisa dipakai:\n");
+    for (nama, deskripsi) in DAFTAR_PERINTAH_BOT {
+        teks.push_str(&format!("/{nama} — {deskripsi}\n"));
+    }
+    teks.push_str("\nSelain perintah, kirim saja pesan biasa dan saya jawab.");
+    teks
+}
+
 /// Nama kanal yang dikenal, untuk bantuan CLI dan pesan galat.
 pub fn daftar_kanal() -> [&'static str; 28] {
     [
@@ -665,6 +801,62 @@ mod tests {
         fn uji(&self) -> Hasil<String> {
             Ok("palsu siap".into())
         }
+    }
+
+#[test]
+    fn urai_perintah_bot_dan_bantuan() {
+        let p = urai_perintah_bot("/status").unwrap();
+        assert_eq!(p.nama, "status");
+        assert_eq!(p.argumen, "");
+        assert!(!p.disebut);
+        let p = urai_perintah_bot("  /Model openai/gpt-4o  ").unwrap();
+        assert_eq!(p.nama, "model");
+        assert_eq!(p.argumen, "openai/gpt-4o");
+        let p = urai_perintah_bot("/reset@monclaw_bot").unwrap();
+        assert_eq!(p.nama, "reset");
+        assert!(p.disebut);
+        assert!(urai_perintah_bot("halo mon").is_none());
+        assert!(urai_perintah_bot("/").is_none());
+        assert!(urai_perintah_bot("/halo dunia!").is_some());
+        assert!(perintah_bot_dikenal("start"));
+        assert!(!perintah_bot_dikenal("halo"));
+        let bantuan = teks_bantuan_bot();
+        for (nama, _) in DAFTAR_PERINTAH_BOT {
+            assert!(bantuan.contains(&format!("/{nama}")), "{bantuan}");
+        }
+    }
+
+    #[test]
+    fn penjaga_mengetik_mengulang_lalu_berhenti_saat_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hitung = std::sync::Arc::new(AtomicUsize::new(0));
+        let h = hitung.clone();
+        {
+            let _penjaga = mulai_mengetik("uji", Duration::from_millis(30), move || {
+                h.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
+            // Kiriman pertama sinkron: langsung terlihat.
+            assert_eq!(hitung.load(Ordering::Relaxed), 1);
+            std::thread::sleep(Duration::from_millis(110));
+            assert!(hitung.load(Ordering::Relaxed) >= 3, "harus mengulang berkala");
+        }
+        let sesudah_drop = hitung.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(hitung.load(Ordering::Relaxed), sesudah_drop, "drop harus menghentikan");
+    }
+
+    #[test]
+    fn penjaga_mengetik_gagal_tidak_mengulang() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hitung = std::sync::Arc::new(AtomicUsize::new(0));
+        let h = hitung.clone();
+        let _penjaga = mulai_mengetik("uji", Duration::from_millis(20), move || {
+            h.fetch_add(1, Ordering::Relaxed);
+            Err("izin ditolak".to_string())
+        });
+        std::thread::sleep(Duration::from_millis(70));
+        assert_eq!(hitung.load(Ordering::Relaxed), 1);
     }
 
     #[test]
