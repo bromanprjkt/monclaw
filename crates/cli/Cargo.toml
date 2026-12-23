@@ -1,0 +1,18 @@
+[package]
+name = "monclaw-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[[bin]]
+name = "monclaw"
+path = "src/main.rs"
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+monclaw-core.workspace = true
+monclaw-providers.workspace = true
+monclaw-tools.workspace = true
+monclaw-agent.workspace = true
+monclaw-gateway.workspace = true
+monclaw-channels.workspace = true
+monclaw-extensions.workspace = true

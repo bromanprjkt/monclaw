@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/providers", "crates/tools", "crates/agent", "crates/gateway", "crates/channels", "crates/extensions", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "MonClaw — agen AI pribadi, ditulis ulang dalam Rust"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+monclaw-core = { path = "crates/core" }
+monclaw-providers = { path = "crates/providers" }
+monclaw-tools = { path = "crates/tools" }
+monclaw-agent = { path = "crates/agent" }
+monclaw-gateway = { path = "crates/gateway" }
+monclaw-channels = { path = "crates/channels" }
+monclaw-extensions = { path = "crates/extensions" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

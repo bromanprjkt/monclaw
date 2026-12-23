@@ -1,0 +1,138 @@
+# MonClaw
+
+MonClaw adalah agen AI pribadi yang ditulis dalam Rust. MonClaw berjalan
+sebagai satu binary mandiri tanpa runtime Node.js, dengan CLI berbahasa
+Indonesia, gateway HTTP/WebSocket, dan dukungan banyak kanal pesan serta
+penyedia model.
+
+MonClaw berbasis [OpenClaw](https://github.com/openclaw/openclaw) dan
+dilisensikan di bawah lisensi MIT. Lihat berkas `LICENSE` untuk detailnya.
+
+## Fitur
+
+- **Agen dan tool** — loop agen dengan pemanggilan tool: baca/tulis/cari
+  berkas, eksekusi perintah dengan timeout, pencarian web, browser
+  headless berbasis CDP, serta pembuatan gambar, suara, video, dan musik,
+  dan transkripsi audio.
+- **Penyedia model** — OpenAI dan API kompatibel OpenAI (termasuk
+  Responses API), Anthropic, Google Gemini, Azure OpenAI, dan Amazon
+  Bedrock, ditambah preset untuk puluhan penyedia kompatibel lainnya.
+  Mendukung streaming dan failover antar-model.
+- **Kanal pesan** — 28 kanal native, antara lain Telegram, Discord,
+  WhatsApp, Slack, Signal, Matrix, IRC, LINE, Mattermost, Google Chat,
+  Feishu/Lark, Microsoft Teams, Nextcloud Talk, Synology Chat, Twitch,
+  Zalo, SMS (Twilio), Nostr, dan Reef. Daemon kanal membalas pesan masuk
+  secara otomatis per sesi.
+- **Gateway** — server HTTP/WebSocket yang mengimplementasikan protokol
+  gateway v4 (624 metode teriklankan), termasuk sesi, cron, pairing
+  perangkat, persetujuan eksekusi, dan node. Gateway juga menyajikan
+  Control UI.
+- **Plugin dan skills** — plugin native berbasis manifest JSON, plugin
+  JavaScript/TypeScript melalui shim RPC, dan skills berbasis berkas
+  `SKILL.md`.
+- **Memori dan penjadwalan** — memori persisten dengan pencarian, cron
+  dengan ekspresi lima bidang, heartbeat, antrean pekerjaan persisten,
+  dan subagen.
+- **Penyimpanan** — state SQLite untuk sesi, pesan, memori, dan cron,
+  dengan impor dari basis data SQLite/PostgreSQL versi sebelumnya.
+- **Profil dan konfigurasi** — banyak profil terpisah dalam satu
+  instalasi, konfigurasi JSON di `~/.monclaw/monclaw.json`, dan
+  variabel lingkungan `MONCLAW_HOME`, `MONCLAW_STATE_DIR`,
+  `MONCLAW_CONFIG_PATH`, serta `MONCLAW_PROFILE`.
+- **Jaringan** — menghormati variabel proxy `HTTPS_PROXY`, `HTTP_PROXY`,
+  `ALL_PROXY`, dan `NO_PROXY`.
+
+## Memulai
+
+Prasyarat: toolchain Rust (edisi 2021).
+
+```sh
+cargo build --release
+./target/release/monclaw config init
+```
+
+Perintah `config init` membuat berkas konfigurasi awal di
+`~/.monclaw/monclaw.json`. Atur model pada `agents.model`, misalnya
+`anthropic/claude-sonnet-4-5`, lalu sediakan API key penyedia melalui
+variabel lingkungan:
+
+```sh
+export ANTHROPIC_API_KEY=...
+./target/release/monclaw agent --stream "halo"
+```
+
+Untuk mencoba tanpa API key, atur `agents.model` ke `mock/mock`.
+
+Menjalankan gateway beserta Control UI:
+
+```sh
+./target/release/monclaw gateway
+# Control UI di http://127.0.0.1:18789/
+```
+
+Lokasi berkas Control UI dapat diatur melalui `gateway.ui_dir` pada
+konfigurasi atau variabel lingkungan `MONCLAW_UI_DIR`.
+
+Menjalankan daemon (gateway, cron, heartbeat, dan kanal yang
+terkonfigurasi):
+
+```sh
+export TELEGRAM_BOT_TOKEN=...
+./target/release/monclaw daemon
+```
+
+## Perintah CLI
+
+| Perintah | Fungsi |
+| --- | --- |
+| `monclaw agent [--stream] <pesan>` | Menjalankan agen satu kali |
+| `monclaw gateway` | Menjalankan gateway HTTP/WebSocket |
+| `monclaw daemon` | Menjalankan gateway, cron, heartbeat, dan kanal |
+| `monclaw status` / `monclaw doctor` | Memeriksa keadaan dan konfigurasi |
+| `monclaw config show\|init` | Menampilkan atau membuat konfigurasi |
+| `monclaw models` | Menampilkan penyedia dan model yang tersedia |
+| `monclaw tools` | Menampilkan tool yang terdaftar |
+| `monclaw profile list\|create\|clone\|use\|delete` | Mengelola profil |
+| `monclaw channels list\|test\|send\|daemon` | Mengelola kanal pesan |
+| `monclaw cron list\|add\|remove\|run-due` | Mengelola tugas terjadwal |
+| `monclaw memory add\|search\|list` | Mengelola memori persisten |
+| `monclaw subagent <tugas>` | Menjalankan subagen pada sesi terpisah |
+| `monclaw migrate [basis-data]` | Memigrasi state dari format sebelumnya |
+
+Token kanal dan API key penyedia dibaca dari variabel lingkungan dan
+tidak disimpan di dalam repositori.
+
+## Struktur proyek
+
+```
+crates/
+  core/        konfigurasi, profil, memori, sesi, SQLite dan migrasi
+  providers/   penyedia model, streaming, failover
+  tools/       tool berkas, exec, web, browser, media, klien MCP
+  agent/       loop agen, subagen, integrasi plugin/skills
+  gateway/     HTTP, SSE, WebSocket, protokol gateway, Control UI
+  channels/    implementasi kanal pesan dan daemon kanal
+  extensions/  plugin, skills, cron
+  cli/         binary monclaw
+apps/          klien pendamping desktop dan seluler
+docs/          dokumentasi tambahan
+```
+
+## Pengembangan
+
+```sh
+cargo test --workspace
+cargo build --release
+```
+
+## Status
+
+MonClaw masih dalam pengembangan aktif. Beberapa permukaan API dan
+integrasi masih dilengkapi, dan aplikasi pendamping desktop/seluler
+berada pada tahap scaffold. Lihat `docs/GAP-INVENTORY.md` untuk daftar
+pekerjaan yang tersisa.
+
+## Lisensi
+
+MIT. MonClaw berbasis OpenClaw; pemberitahuan hak cipta asal tercantum
+pada berkas `LICENSE`.

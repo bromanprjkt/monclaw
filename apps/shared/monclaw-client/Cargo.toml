@@ -1,0 +1,13 @@
+[package]
+name = "monclaw-client"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Klien bersama protokol gateway MonClaw v4 untuk app desktop/mobile (scaffolding)"
+
+# Standalone: sengaja BUKAN anggota workspace utama (../../..Cargo.toml
+# tidak diubah). Tauri/Android/iOS mengimpor crate ini lewat path.
+[workspace]
+
+[dependencies]
+serde_json = "1"

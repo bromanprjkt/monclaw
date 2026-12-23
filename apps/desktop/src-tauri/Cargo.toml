@@ -1,0 +1,22 @@
+[package]
+name = "monclaw-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "MonClaw Desktop (Tauri) — scaffolding, belum dibangun"
+
+# Standalone, bukan anggota workspace utama.
+[workspace]
+
+[lib]
+name = "monclaw_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+monclaw-client = { path = "../../shared/monclaw-client" }

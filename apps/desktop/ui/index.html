@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MonClaw</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; max-width: 44rem; }
+  label { display: block; margin: .6rem 0 .2rem; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: .45rem; }
+  button { margin: .6rem .4rem 0 0; padding: .45rem 1rem; }
+  #log { white-space: pre-wrap; background: #111; color: #ddd; padding: .8rem;
+         height: 16rem; overflow: auto; font-size: .85rem; }
+</style>
+</head>
+<body>
+<h1>MonClaw Desktop</h1>
+<p>Klien scaffolding: hubungkan ke gateway yang sedang jalan
+   (bawaan <code>ws://127.0.0.1:18789/</code>). Token hanya dipakai
+   di memori tab ini, tidak disimpan.</p>
+<label for="url">URL gateway</label>
+<input id="url" value="ws://127.0.0.1:18789/" autocomplete="off">
+<label for="token">Token gateway (kosongkan bila tanpa auth)</label>
+<input id="token" type="password" autocomplete="off">
+<div>
+  <button id="connect" type="button">Hubungkan</button>
+  <button id="health" type="button" disabled>Cek health</button>
+</div>
+<label for="message">Pesan ke agen (sesi utama)</label>
+<textarea id="message" rows="3"></textarea>
+<div><button id="send" type="button" disabled>Kirim chat.send</button></div>
+<h2>Log</h2>
+<div id="log" aria-live="polite"></div>
+<script src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# Spesifikasi XcodeGen (https://github.com/yonaskolb/XcodeGen).
+# Di Mac: xcodegen generate && open MonClaw.xcodeproj
+name: MonClaw
+options:
+  bundleIdPrefix: ai.monclaw
+targets:
+  MonClaw:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Sources/MonClawApp
+    info:
+      path: Sources/MonClawApp/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.monclaw.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        # Signing diisi pemilik di Xcode (team + provisioning).
+        CODE_SIGN_STYLE: Automatic

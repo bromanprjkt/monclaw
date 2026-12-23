@@ -1,0 +1,8 @@
+# Hasil build app tidak disimpan di repo
+**/target/
+desktop/src-tauri/gen/
+android/.gradle/
+android/app/build/
+android/local.properties
+ios/.build/
+control-ui-test/out/

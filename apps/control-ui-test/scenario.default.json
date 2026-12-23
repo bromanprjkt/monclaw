@@ -1,0 +1,16 @@
+{
+  "description": "Skenario bawaan: buka Control UI, pastikan shell termuat, klik tab navigasi yang ditemukan (opsional karena label bisa berubah antar-build/bahasa), screenshot. Langkah wajib hanya goto + shell + teks MonClaw.",
+  "failOnConsoleError": false,
+  "steps": [
+    { "name": "buka-control-ui", "action": "goto", "settleMs": 2500 },
+    { "name": "shell-termuat", "action": "waitForSelector", "selector": "body", "timeoutMs": 15000 },
+    { "name": "teks-monclaw", "action": "assertText", "text": "MonClaw" },
+    { "name": "klik-chat", "action": "clickText", "text": "Chat", "optional": true },
+    { "name": "klik-sessions", "action": "clickText", "text": "Sessions", "optional": true },
+    { "name": "klik-agents", "action": "clickText", "text": "Agents", "optional": true },
+    { "name": "klik-cron", "action": "clickText", "text": "Cron", "optional": true },
+    { "name": "klik-channels", "action": "clickText", "text": "Channels", "optional": true },
+    { "name": "klik-config", "action": "clickText", "text": "Config", "optional": true },
+    { "name": "screenshot-akhir", "action": "screenshot" }
+  ]
+}

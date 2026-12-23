@@ -1,0 +1,19 @@
+[package]
+name = "monclaw-channels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+monclaw-core.workspace = true
+ureq = { version = "2", features = ["json", "native-tls"] }
+# Klien WebSocket untuk Discord Gateway (wss lewat rustls + akar webpki).
+tungstenite = { version = "0.24", features = ["native-tls"] }
+# HMAC-SHA256 untuk tanda tangan webhook WhatsApp/Slack/webhook generik.
+sha2 = "0.10"
+hmac = "0.12"
+# Verifikasi JWT Google Chat (RS256) — sudah ada di Cargo.lock lewat rustls.
+ring = "0.17"
+# HMAC-SHA1 untuk X-Twilio-Signature — sudah ada di Cargo.lock.
+sha1 = "0.10"
