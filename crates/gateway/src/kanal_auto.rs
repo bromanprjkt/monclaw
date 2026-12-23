@@ -133,22 +133,68 @@ pub fn tangani_perintah_bot(
     Ok(Some(balasan))
 }
 
-fn penangan(config: Config, state: PathBuf)
-    -> impl FnMut(&monclaw_channels::PesanMasuk) -> Hasil<Option<String>>
-{
-    move |pesan| {
+/// Penangan pesan kanal: perintah bot tanpa LLM, selain itu putaran
+/// agen dengan laporan progres tool (kartu aktivitas Telegram).
+/// `config`/`state` None = muat dari disk per pesan (CLI daemon).
+pub struct PenanganKanal {
+    config: Option<Config>,
+    state: Option<PathBuf>,
+}
+
+impl PenanganKanal {
+    pub fn baru(config: Config, state: PathBuf) -> Self {
+        Self { config: Some(config), state: Some(state) }
+    }
+
+    /// Muat config + state dari disk tiap pesan.
+    pub fn muat_per_pesan() -> Self {
+        Self { config: None, state: None }
+    }
+
+    fn proses(
+        &mut self,
+        pesan: &monclaw_channels::PesanMasuk,
+        progres: &mut dyn FnMut(&monclaw_core::PeristiwaTool),
+    ) -> Hasil<Option<String>> {
         // Muat ulang config per pesan supaya /model langsung berlaku.
-        let config = Config::muat().unwrap_or_else(|_| config.clone());
+        let config = Config::muat()
+            .unwrap_or_else(|_| self.config.clone().unwrap_or_default());
+        let state = match &self.state {
+            Some(s) => s.clone(),
+            None => monclaw_core::direktori_state()?,
+        };
+        std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
         if monclaw_channels::urai_perintah_bot(&pesan.teks).is_some() {
             return tangani_perintah_bot(pesan, &config, &state);
         }
         let agen = Agen::dari_config(&config, &state)?;
         let id = id_sesi_kanal(pesan);
         let mut sesi = Sesi::muat(&state, &id);
-        let h = agen.putaran(&mut sesi, &pesan.teks)?;
+        let h = agen.putaran_dengan_progres(&mut sesi, &pesan.teks, progres)?;
         sesi.simpan(&state)?;
         Ok(Some(h.jawaban))
     }
+}
+
+impl monclaw_channels::PenanganPesan for PenanganKanal {
+    fn tangani(
+        &mut self,
+        pesan: &monclaw_channels::PesanMasuk,
+    ) -> Hasil<Option<String>> {
+        self.proses(pesan, &mut |_| {})
+    }
+
+    fn tangani_dengan_progres(
+        &mut self,
+        pesan: &monclaw_channels::PesanMasuk,
+        progres: &mut dyn FnMut(&monclaw_core::PeristiwaTool),
+    ) -> Hasil<Option<String>> {
+        self.proses(pesan, progres)
+    }
+}
+
+fn penangan(config: Config, state: PathBuf) -> PenanganKanal {
+    PenanganKanal::baru(config, state)
 }
 
 fn jalankan_satu_kanal(nama: &str, config: &Config, state: &PathBuf) -> Hasil<()> {

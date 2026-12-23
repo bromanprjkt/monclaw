@@ -107,6 +107,18 @@ pub trait Kanal: Send + Sync {
 /// memenuhi trait ini.
 pub trait PenanganPesan {
     fn tangani(&mut self, pesan: &PesanMasuk) -> Hasil<Option<String>>;
+
+    /// Seperti `tangani`, tapi penangan boleh melaporkan peristiwa
+    /// eksekusi tool ke `progres` untuk kartu aktivitas kanal
+    /// (Telegram mengedit satu pesan kartu selama tool jalan).
+    /// Bawaan: abaikan progres, tangani biasa.
+    fn tangani_dengan_progres(
+        &mut self,
+        pesan: &PesanMasuk,
+        _progres: &mut dyn FnMut(&monclaw_core::PeristiwaTool),
+    ) -> Hasil<Option<String>> {
+        self.tangani(pesan)
+    }
 }
 
 impl<F> PenanganPesan for F

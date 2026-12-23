@@ -13,7 +13,7 @@ pub use persona::{
     TEMPLATE_MEMORY_MD, TEMPLATE_SOUL_MD, TEMPLATE_USER_MD, TEMPLATE_WORKSPACE,
 };
 
-use monclaw_core::{Config, Hasil, Memori, Pesan, Sesi};
+use monclaw_core::{Config, Hasil, Memori, PeristiwaTool, Pesan, Sesi};
 use monclaw_providers::{buat_provider_dengan_failover, DefinisiTool, Provider};
 use monclaw_tools::{KonteksTool, RegistriTool, Tool};
 use std::path::PathBuf;
@@ -122,17 +122,28 @@ impl Agen {
 
     /// Satu putaran percakapan di dalam sesi (sesi dimutasi & pemanggil menyimpan).
     pub fn putaran(&self, sesi: &mut Sesi, masukan: &str) -> Hasil<HasilPutaran> {
-        self.putaran_dalam(sesi, masukan, None)
+        self.putaran_dalam(sesi, masukan, None, None)
     }
 
     /// Seperti putaran, tapi potongan teks jawaban dialirkan ke on_delta.
     pub fn putaran_stream(&self, sesi: &mut Sesi, masukan: &str,
                           on_delta: &mut dyn FnMut(&str)) -> Hasil<HasilPutaran> {
-        self.putaran_dalam(sesi, masukan, Some(on_delta))
+        self.putaran_dalam(sesi, masukan, Some(on_delta), None)
+    }
+
+    /// Seperti putaran, tapi tiap eksekusi tool dilaporkan ke
+    /// on_progres (mulai + selesai/gagal + durasi) untuk kartu
+    /// aktivitas di kanal pesan.
+    pub fn putaran_dengan_progres(&self, sesi: &mut Sesi, masukan: &str,
+                                  on_progres: &mut dyn FnMut(&PeristiwaTool))
+        -> Hasil<HasilPutaran> {
+        self.putaran_dalam(sesi, masukan, None, Some(on_progres))
     }
 
     fn putaran_dalam(&self, sesi: &mut Sesi, masukan: &str,
-                     mut on_delta: Option<&mut dyn FnMut(&str)>) -> Hasil<HasilPutaran> {
+                     mut on_delta: Option<&mut dyn FnMut(&str)>,
+                     mut on_progres: Option<&mut dyn FnMut(&PeristiwaTool)>)
+        -> Hasil<HasilPutaran> {
         if sesi.messages.is_empty() {
             sesi.messages.push(Pesan::sistem(self.prompt_sistem.clone()));
         }
@@ -153,7 +164,27 @@ impl Agen {
             sesi.messages.push(pesan_asisten);
             for panggilan in &respons.tool_calls {
                 tool_dipakai.push(panggilan.name.clone());
+                let ringkasan = ringkasan_tool(&panggilan.name, &panggilan.arguments);
+                if let Some(cb) = on_progres.as_deref_mut() {
+                    cb(&PeristiwaTool {
+                        nama: panggilan.name.clone(),
+                        ringkasan: ringkasan.clone(),
+                        selesai: false,
+                        galat: false,
+                        durasi_ms: 0,
+                    });
+                }
+                let mulai = std::time::Instant::now();
                 let hasil = self.tools.jalankan(&panggilan.name, &panggilan.arguments, &self.ctx);
+                if let Some(cb) = on_progres.as_deref_mut() {
+                    cb(&PeristiwaTool {
+                        nama: panggilan.name.clone(),
+                        ringkasan,
+                        selesai: true,
+                        galat: hasil.starts_with("Error:"),
+                        durasi_ms: mulai.elapsed().as_millis() as u64,
+                    });
+                }
                 sesi.messages.push(Pesan::hasil_tool(&panggilan.id, &panggilan.name, hasil));
             }
         }
@@ -161,6 +192,35 @@ impl Agen {
         sesi.messages.push(Pesan::asisten(jawaban.clone()));
         Ok(HasilPutaran { jawaban, iterasi: self.maks_iterasi, tool_dipakai })
     }
+}
+
+/// Ringkasan argumen tool untuk kartu aktivitas: perintah untuk exec,
+/// jalur untuk read/write, URL/query untuk web, selain itu nilai teks
+/// pertama. Dipotong 120 karakter, satu baris.
+pub fn ringkasan_tool(nama: &str, argumen: &serde_json::Value) -> String {
+    let kunci_utama: &[&str] = match nama {
+        "exec" => &["command", "cmd"],
+        "read" | "write" | "edit" => &["path", "file", "jalur"],
+        "web_fetch" | "browser" => &["url"],
+        "web_search" | "github_search" | "search" | "grep" => &["query", "pattern", "q"],
+        _ => &["command", "path", "url", "query", "name", "text", "prompt"],
+    };
+    let mut teks = kunci_utama
+        .iter()
+        .find_map(|k| argumen.get(k).and_then(|v| v.as_str()))
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            argumen
+                .as_object()
+                .and_then(|o| o.values().find_map(|v| v.as_str()))
+                .unwrap_or("")
+                .to_string()
+        });
+    teks = teks.split_whitespace().collect::<Vec<_>>().join(" ");
+    if teks.chars().count() > 120 {
+        teks = format!("{}…", teks.chars().take(119).collect::<String>());
+    }
+    teks
 }
 
 /// Sisipkan catatan memori relevan ke masukan (pencarian kata sederhana).
@@ -197,6 +257,34 @@ mod tests {
         assert!(h2.jawaban.contains("dari-tool"), "{}", h2.jawaban);
         let _ = std::fs::remove_dir_all(&d);
     }
+#[test]
+    fn progres_tool_mulai_dan_selesai() {
+        let (_d, agen) = agen_mock();
+        let mut sesi = Sesi::baru("progres");
+        let mut peristiwa = Vec::new();
+        let h = agen
+            .putaran_dengan_progres(
+                &mut sesi,
+                "pakai tool exec {\"command\":\"echo dari-tool\"}",
+                &mut |e| peristiwa.push(e.clone()),
+            )
+            .unwrap();
+        assert!(h.jawaban.contains("dari-tool"));
+        assert_eq!(peristiwa.len(), 2, "{peristiwa:?}");
+        assert_eq!(peristiwa[0].nama, "exec");
+        assert_eq!(peristiwa[0].ringkasan, "echo dari-tool");
+        assert!(!peristiwa[0].selesai);
+        assert!(peristiwa[1].selesai && !peristiwa[1].galat);
+        assert_eq!(
+            ringkasan_tool("read", &serde_json::json!({"path": "src/main.rs"})),
+            "src/main.rs"
+        );
+        assert!(ringkasan_tool("exec", &serde_json::json!({"command": "x".repeat(200)}))
+            .chars()
+            .count()
+            <= 120);
+    }
+
     #[test]
     fn tool_ekstensi_native_terdaftar() {
         let (d, agen) = agen_mock();

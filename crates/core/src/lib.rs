@@ -29,6 +29,25 @@ pub use ts_import::{
 
 pub type Hasil<T> = Result<T, String>;
 
+/// Peristiwa eksekusi tool selama satu putaran agen, untuk kartu
+/// aktivitas/progres di kanal pesan (mis. Telegram): tool mulai jalan,
+/// lalu selesai (atau gagal) dengan durasinya.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeristiwaTool {
+    /// Nama tool, mis. "exec", "read", "web_search".
+    pub nama: String,
+    /// Ringkasan argumen yang aman ditampilkan, mis. perintah exec
+    /// atau jalur berkas (sudah dipotong pendek).
+    pub ringkasan: String,
+    /// False = baru mulai jalan; true = sudah selesai.
+    pub selesai: bool,
+    /// True bila hasil tool adalah galat (hanya bermakna saat selesai).
+    pub galat: bool,
+    /// Durasi eksekusi (hanya bermakna saat selesai).
+    pub durasi_ms: u64,
+}
+
+
 pub fn sekarang_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

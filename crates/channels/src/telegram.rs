@@ -101,6 +101,39 @@ impl Telegram {
         hasil_telegram(&v).map(|_| ())
     }
 
+    /// Kirim satu pesan HTML (satu potongan, tanpa pemecahan) dan
+    /// kembalikan message_id-nya. Untuk kartu aktivitas yang nanti
+    /// diedit di tempat lewat [`Telegram::sunting_html`].
+    pub fn kirim_html(&self, chat_id: &str, html: &str) -> Hasil<String> {
+        let payload = buat_payload_html_telegram(chat_id, html)?;
+        let v = tangani_respons(
+            LAYANAN,
+            agen(&self.url("sendMessage"))
+                .post(&self.url("sendMessage"))
+                .send_json(payload),
+            Some(&self.token),
+        )?;
+        urai_kirim_telegram(&v)
+    }
+
+    /// Edit teks pesan yang sudah terkirim (editMessageText) — kartu
+    /// aktivitas diperbarui di pesan yang sama, bukan mengirim pesan
+    /// baru tiap tool jalan. "message is not modified" dianggap sukses.
+    pub fn sunting_html(&self, chat_id: &str, message_id: &str, html: &str) -> Hasil<()> {
+        let payload = buat_payload_sunting_telegram(chat_id, message_id, html)?;
+        match tangani_respons(
+            LAYANAN,
+            agen(&self.url("editMessageText"))
+                .post(&self.url("editMessageText"))
+                .send_json(payload),
+            Some(&self.token),
+        ) {
+            Ok(v) => hasil_telegram(&v).map(|_| ()),
+            Err(e) if e.contains("message is not modified") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
 }
 
 impl Kanal for Telegram {
@@ -227,6 +260,34 @@ pub fn buat_payload_perintah_telegram() -> Value {
             }))
             .collect::<Vec<_>>(),
     })
+}
+
+/// Payload editMessageText untuk memperbarui kartu aktivitas.
+pub fn buat_payload_sunting_telegram(
+    chat_id: &str,
+    message_id: &str,
+    html: &str,
+) -> Hasil<Value> {
+    pastikan_teks(LAYANAN, html, BATAS_TEKS)?;
+    let message_id: i64 = message_id
+        .trim()
+        .parse()
+        .map_err(|_| format!("message_id Telegram tidak valid: {message_id:?}."))?;
+    Ok(json!({
+        "chat_id": nilai_chat_id_telegram(chat_id)?,
+        "message_id": message_id,
+        "text": html,
+        "parse_mode": "HTML",
+    }))
+}
+
+/// Format durasi tool untuk kartu aktivitas: "850 ms", "3,2 dtk".
+pub fn format_durasi_tool(durasi_ms: u64) -> String {
+    if durasi_ms < 1000 {
+        format!("{durasi_ms} ms")
+    } else {
+        format!("{:.1} dtk", durasi_ms as f64 / 1000.0).replace('.', ",")
+    }
 }
 
 /// Payload teks polos tanpa parse_mode (fallback parse HTML gagal).
@@ -578,7 +639,18 @@ impl Telegram {
                                 Duration::from_secs(4),
                                 move || tg.kirim_aksi_mengetik(&chat_id),
                             );
-                            penangan.tangani(pesan)
+                            // Kartu aktivitas: satu pesan diedit selama
+                            // tool jalan, ditutup sebelum balasan final.
+                            let mut kartu = KartuProgresTelegram::baru(
+                                self.clone(),
+                                pesan.chat_id.clone(),
+                            );
+                            let hasil = penangan.tangani_dengan_progres(
+                                pesan,
+                                &mut |peristiwa| kartu.terima(peristiwa),
+                            );
+                            kartu.selesai(hasil.is_err());
+                            hasil
                         };
                         match hasil_tangani {
                             Ok(Some(balasan)) => {
@@ -639,6 +711,135 @@ impl Telegram {
                 }
             }
         }
+    }
+}
+
+/// Kartu aktivitas Telegram: SATU pesan yang diedit di tempat selama
+/// agen menjalankan tool (gaya OpenClaw), bukan pesan baru tiap tool.
+/// Baris per tool: ⏳ saat jalan, ✅/❌ + durasi saat selesai. Edit
+/// dibatasi ~1x/detik (batas Telegram); peristiwa yang datang lebih
+/// cepat digabung ke edit berikutnya/final. Matikan dengan
+/// MONCLAW_TELEGRAM_PROGRESS=0.
+pub struct KartuProgresTelegram {
+    tg: Telegram,
+    chat_id: String,
+    message_id: Option<String>,
+    baris: Vec<String>,
+    sunting_terakhir: Option<std::time::Instant>,
+    aktif: bool,
+}
+
+impl KartuProgresTelegram {
+    pub fn baru(tg: Telegram, chat_id: String) -> Self {
+        let aktif = !matches!(
+            crate::env_opsional("MONCLAW_TELEGRAM_PROGRESS").as_deref(),
+            Some("0") | Some("false") | Some("off")
+        );
+        Self {
+            tg,
+            chat_id,
+            message_id: None,
+            baris: Vec::new(),
+            sunting_terakhir: None,
+            aktif,
+        }
+    }
+
+    fn teks_kartu(&self, kepala: &str) -> String {
+        let mut teks = format!("<b>{kepala}</b>");
+        // Tampilkan 12 baris terakhir; sisanya diringkas.
+        let lewati = self.baris.len().saturating_sub(12);
+        if lewati > 0 {
+            teks.push_str(&format!("\n<i>… {lewati} tool sebelumnya</i>"));
+        }
+        for baris in &self.baris[lewati..] {
+            teks.push('\n');
+            teks.push_str(baris);
+        }
+        teks
+    }
+
+    fn tampilkan(&mut self, kepala: &str, paksa: bool) {
+        if !self.aktif || self.baris.is_empty() {
+            return;
+        }
+        let teks = self.teks_kartu(kepala);
+        match &self.message_id {
+            None => match self.tg.kirim_html(&self.chat_id, &teks) {
+                Ok(id) => {
+                    self.message_id = Some(id);
+                    self.sunting_terakhir = Some(std::time::Instant::now());
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[telegram] kartu aktivitas gagal dikirim: {} — balasan tetap diproses.",
+                        samarkan(&e, Some(&self.tg.token))
+                    );
+                    self.aktif = false;
+                }
+            },
+            Some(id) => {
+                let boleh = paksa
+                    || self
+                        .sunting_terakhir
+                        .map(|t| t.elapsed() >= Duration::from_millis(900))
+                        .unwrap_or(true);
+                if !boleh {
+                    return;
+                }
+                if let Err(e) = self.tg.sunting_html(&self.chat_id, id, &teks) {
+                    eprintln!(
+                        "[telegram] kartu aktivitas gagal diedit: {} — berhenti memperbarui kartu.",
+                        samarkan(&e, Some(&self.tg.token))
+                    );
+                    self.aktif = false;
+                } else {
+                    self.sunting_terakhir = Some(std::time::Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Terima satu peristiwa tool dari agen.
+    pub fn terima(&mut self, peristiwa: &monclaw_core::PeristiwaTool) {
+        let nama = crate::format::escape_html_telegram(&peristiwa.nama);
+        let ringkasan = crate::format::escape_html_telegram(&peristiwa.ringkasan);
+        let isi = if ringkasan.is_empty() {
+            format!("<code>{nama}</code>")
+        } else {
+            format!("<code>{nama}</code> <code>{ringkasan}</code>")
+        };
+        if peristiwa.selesai {
+            let ikon = if peristiwa.galat { "❌" } else { "✅" };
+            let baris = format!(
+                "{ikon} {isi} · {}",
+                format_durasi_tool(peristiwa.durasi_ms)
+            );
+            // Ganti baris ⏳ tool yang sama (terakhir yang cocok).
+            if let Some(posisi) = self
+                .baris
+                .iter()
+                .rposition(|b| b.starts_with('⏳') && b.contains(&format!("<code>{nama}</code>")))
+            {
+                self.baris[posisi] = baris;
+            } else {
+                self.baris.push(baris);
+            }
+        } else {
+            self.baris.push(format!("⏳ {isi}"));
+        }
+        self.tampilkan("🛠️ MonClaw bekerja…", false);
+    }
+
+    /// Tutup kartu setelah penangan selesai: edit final ke ✅ Selesai
+    /// atau ❌ Gagal. Tanpa tool sama sekali, tidak ada kartu terkirim.
+    pub fn selesai(&mut self, galat: bool) {
+        let kepala = if galat {
+            "❌ MonClaw gagal"
+        } else {
+            "✅ Selesai"
+        };
+        self.tampilkan(kepala, true);
     }
 }
 
@@ -852,6 +1053,94 @@ mod tests {
         assert!(permintaan[3].contains("/sendMessage"), "{}", permintaan[3]);
         assert!(permintaan[3].contains("gagal memproses"), "{}", permintaan[3]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+#[test]
+    fn kartu_aktivitas_satu_pesan_diedit() {
+        use std::sync::atomic::AtomicBool;
+        // setMyCommands, getUpdates(1 pesan), sendChatAction,
+        // sendMessage kartu, editMessageText final, sendMessage balasan,
+        // getUpdates kosong. Kartu TIDAK dikirim ulang per tool.
+        let (base, pegangan) = crate::server_mock(7, |permintaan| {
+            if permintaan.contains("/setMyCommands") || permintaan.contains("/sendChatAction") {
+                (200, r#"{"ok":true,"result":true}"#.to_string())
+            } else if permintaan.contains("/editMessageText") {
+                (200, r#"{"ok":true,"result":{"message_id":50}}"#.to_string())
+            } else if permintaan.contains("/sendMessage") {
+                (200, r#"{"ok":true,"result":{"message_id":50}}"#.to_string())
+            } else if permintaan.contains("offset=2") {
+                (200, r#"{"ok":true,"result":[]}"#.to_string())
+            } else {
+                (200, r#"{"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"text":"jalankan tes","chat":{"id":99}}}]}"#.to_string())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("monclaw-tg-kartu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let berkas = OffsetBerkas::baru(dir.join("offset.txt"));
+        let tg = Telegram::baru("token-uji").unwrap().dengan_base_url(base);
+        let opsi = OpsiPollingTelegram {
+            timeout_detik: 0,
+            jeda_galat: Duration::from_millis(1),
+            maks_putaran: Some(2),
+        };
+        struct PenanganTool;
+        impl crate::PenanganPesan for PenanganTool {
+            fn tangani(&mut self, _: &PesanMasuk) -> Hasil<Option<String>> {
+                Ok(Some("beres".into()))
+            }
+            fn tangani_dengan_progres(
+                &mut self,
+                _: &PesanMasuk,
+                progres: &mut dyn FnMut(&monclaw_core::PeristiwaTool),
+            ) -> Hasil<Option<String>> {
+                progres(&monclaw_core::PeristiwaTool {
+                    nama: "exec".into(),
+                    ringkasan: "cargo test".into(),
+                    selesai: false,
+                    galat: false,
+                    durasi_ms: 0,
+                });
+                progres(&monclaw_core::PeristiwaTool {
+                    nama: "exec".into(),
+                    ringkasan: "cargo test".into(),
+                    selesai: true,
+                    galat: false,
+                    durasi_ms: 3200,
+                });
+                Ok(Some("beres".into()))
+            }
+        }
+        let berhenti = AtomicBool::new(false);
+        let jumlah = tg
+            .jalankan_polling(&berkas, &opsi, &berhenti, &mut PenanganTool)
+            .unwrap();
+        assert_eq!(jumlah, 1);
+        let permintaan = pegangan.join().unwrap();
+        assert_eq!(permintaan.len(), 7, "{permintaan:?}");
+        // Kartu dikirim sekali dengan baris ⏳ exec cargo test.
+        assert!(permintaan[3].contains("/sendMessage"), "{}", permintaan[3]);
+        assert!(permintaan[3].contains("MonClaw bekerja"), "{}", permintaan[3]);
+        assert!(permintaan[3].contains("cargo test"), "{}", permintaan[3]);
+        // Lalu pesan yang SAMA (message_id 50) diedit jadi ✅ Selesai
+        // dengan baris ✅ exec · 3,2 dtk — bukan pesan baru.
+        assert!(permintaan[4].contains("/editMessageText"), "{}", permintaan[4]);
+        assert!(permintaan[4].contains(r#""message_id":50"#), "{}", permintaan[4]);
+        assert!(permintaan[4].contains("Selesai"), "{}", permintaan[4]);
+        assert!(permintaan[4].contains("3,2 dtk"), "{}", permintaan[4]);
+        // Balasan final terpisah sesudah kartu ditutup.
+        assert!(permintaan[5].contains("/sendMessage"), "{}", permintaan[5]);
+        assert!(permintaan[5].contains("beres"), "{}", permintaan[5]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn payload_sunting_dan_format_durasi() {
+        let p = buat_payload_sunting_telegram("99", "50", "<b>halo</b>").unwrap();
+        assert_eq!(p["message_id"], 50);
+        assert_eq!(p["parse_mode"], "HTML");
+        assert!(buat_payload_sunting_telegram("99", "bukan", "x").is_err());
+        assert_eq!(format_durasi_tool(850), "850 ms");
+        assert_eq!(format_durasi_tool(3200), "3,2 dtk");
     }
 
     #[test]

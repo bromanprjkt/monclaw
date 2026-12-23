@@ -653,21 +653,8 @@ fn subagent_cmd(args: &[String]) -> Hasil<()> {
 
 // ---------- Daemon: gateway + cron/heartbeat + balas-otomatis kanal ----------
 
-fn penangan_agen() -> impl FnMut(&monclaw_channels::PesanMasuk) -> Hasil<Option<String>> {
-    move |pesan| {
-        let config = Config::muat()?;
-        let state = direktori_state()?;
-        std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
-        if monclaw_channels::urai_perintah_bot(&pesan.teks).is_some() {
-            return monclaw_gateway::kanal_auto::tangani_perintah_bot(pesan, &config, &state);
-        }
-        let agen = Agen::dari_config(&config, &state)?;
-        let id = monclaw_gateway::kanal_auto::id_sesi_kanal(pesan);
-        let mut sesi = Sesi::muat(&state, &id);
-        let h = agen.putaran(&mut sesi, &pesan.teks)?;
-        sesi.simpan(&state)?;
-        Ok(Some(h.jawaban))
-    }
+fn penangan_agen() -> monclaw_gateway::kanal_auto::PenanganKanal {
+    monclaw_gateway::kanal_auto::PenanganKanal::muat_per_pesan()
 }
 
 fn kanal_daemon(nama: &str) -> Hasil<()> {

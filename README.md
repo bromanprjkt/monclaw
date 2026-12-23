@@ -29,6 +29,10 @@ dilisensikan di bawah lisensi MIT. Lihat berkas `LICENSE` untuk detailnya.
   WhatsApp typing indicator) dan menu perintah bot yang terdaftar
   otomatis (Telegram `setMyCommands`, slash command Discord):
   `/start`, `/help`, `/status`, `/model`, `/reset`, `/new`, `/ping`.
+  Di Telegram, eksekusi tool tampil sebagai satu kartu aktivitas yang
+  diedit di tempat selama agen bekerja (⏳ tool jalan, ✅/❌ + durasi
+  saat selesai, ditutup ✅ Selesai sebelum balasan final;
+  `MONCLAW_TELEGRAM_PROGRESS=0` untuk mematikan).
 - **Gateway** — server HTTP/WebSocket yang mengimplementasikan protokol
   gateway v4 (624 metode teriklankan), termasuk sesi, cron, pairing
   perangkat, persetujuan eksekusi, dan node. Gateway juga menyajikan
