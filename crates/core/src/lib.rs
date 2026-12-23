@@ -31,8 +31,28 @@ pub fn sekarang_unix() -> u64 {
 }
 
 pub fn direktori_rumah() -> Hasil<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| "Variabel HOME tidak ditemukan".to_string())
+    rumah_dari_env(|nama| std::env::var_os(nama).map(|v| v.to_string_lossy().into_owned()))
+}
+
+/// Urutan: HOME (Unix; juga ada di sebagian shell Windows), lalu
+/// USERPROFILE, lalu HOMEDRIVE+HOMEPATH (bawaan Windows — HOME sering
+/// tidak ada di cmd/PowerShell, dulu setup gagal total di sana).
+pub fn rumah_dari_env(ambil: impl Fn(&str) -> Option<String>) -> Hasil<PathBuf> {
+    for nama in ["HOME", "USERPROFILE"] {
+        if let Some(v) = ambil(nama) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return Ok(PathBuf::from(v));
+            }
+        }
+    }
+    if let (Some(drive), Some(path)) = (ambil("HOMEDRIVE"), ambil("HOMEPATH")) {
+        let (drive, path) = (drive.trim(), path.trim());
+        if !drive.is_empty() && !path.is_empty() {
+            return Ok(PathBuf::from(format!("{drive}{path}")));
+        }
+    }
+    Err("Direktori rumah tidak ditemukan: variabel HOME/USERPROFILE/HOMEDRIVE+HOMEPATH semuanya kosong.".into())
 }
 
 /// Direktori state profil aktif. Urutan: MONCLAW_STATE_DIR, MONCLAW_HOME,
@@ -482,6 +502,20 @@ mod tests {
         assert!(hasil[0].text.contains("sore"));
         assert_eq!(m.cari("kopi pagi").len(), 1);
         let _ = fs::remove_dir_all(&rumah);
+    }
+    #[test]
+    fn rumah_fallback_windows() {
+        let dari = |pasangan: &[(&str, &str)]| {
+            let peta: std::collections::HashMap<String, String> =
+                pasangan.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            rumah_dari_env(|n| peta.get(n).cloned())
+        };
+        assert_eq!(dari(&[("HOME", "/home/x")]).unwrap(), PathBuf::from("/home/x"));
+        assert_eq!(dari(&[("HOME", "  "), ("USERPROFILE", "C:\\Users\\emman")]).unwrap(),
+            PathBuf::from("C:\\Users\\emman"));
+        assert_eq!(dari(&[("HOMEDRIVE", "C:"), ("HOMEPATH", "\\Users\\emman")]).unwrap(),
+            PathBuf::from("C:\\Users\\emman"));
+        assert!(dari(&[]).is_err());
     }
     #[test]
     fn sesi_simpan_muat() {

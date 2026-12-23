@@ -38,6 +38,7 @@ Opsi:
   --discord-token <token>    Token bot Discord
   --whatsapp-token <token>   Token WhatsApp Cloud API
   --whatsapp-phone-number-id <id>  ID nomor telepon WhatsApp
+  --whatsapp-verify-token <token>  Token verifikasi webhook WhatsApp (wajib untuk daemon WhatsApp; bebas Anda buat, samakan di Meta)
   --skip-channels            Lewati penyiapan kanal
   --skip-bootstrap           Jangan buat berkas workspace awal
   --force                    Timpa config yang sudah ada tanpa bertanya
@@ -67,6 +68,7 @@ pub struct OpsiSetup {
     pub discord_token: Option<String>,
     pub whatsapp_token: Option<String>,
     pub whatsapp_phone_id: Option<String>,
+    pub whatsapp_verify_token: Option<String>,
     pub skip_channels: bool,
     pub skip_bootstrap: bool,
     pub force: bool,
@@ -121,6 +123,7 @@ pub fn urai_opsi(args: &[String]) -> Hasil<OpsiSetup> {
             "--discord-token" => o.discord_token = Some(nilai(args, &mut i, flag)?),
             "--whatsapp-token" => o.whatsapp_token = Some(nilai(args, &mut i, flag)?),
             "--whatsapp-phone-number-id" => o.whatsapp_phone_id = Some(nilai(args, &mut i, flag)?),
+            "--whatsapp-verify-token" => o.whatsapp_verify_token = Some(nilai(args, &mut i, flag)?),
             "--help" | "-h" => return Err("__HELP__".into()),
             lain => return Err(format!("Opsi setup tidak dikenal: {lain}\n\n{BANTUAN_SETUP}")),
         }
@@ -290,22 +293,46 @@ fn interaktif(o: &mut OpsiSetup) -> Hasil<()> {
     if o.skip_channels {
         ui::petunjuk("Kanal dilewati (--skip-channels).");
     } else {
+        // Token kosong = TIDAK disimpan; beri tahu jelas, jangan diam saja
+        // (dulu pengguna mengira bot sudah terpasang padahal tidak).
+        let terima_token = |nama: &str, t: String| -> Option<String> {
+            if t.trim().is_empty() {
+                ui::info(&format!("⚠ Token {nama} kosong — kanal {nama} TIDAK disimpan dan bot tidak akan jalan. Jalankan `monclaw setup` lagi untuk mengisinya."));
+                None
+            } else {
+                ui::ok(&format!("Token {nama} diterima ({})", ui::samarkan(&t)));
+                Some(t)
+            }
+        };
         if o.telegram_token.is_none() && ya_tidak("Siapkan kanal Telegram?", false)? {
             ui::petunjuk("Buat bot lewat @BotFather di Telegram, salin tokennya, tempel di bawah.");
             let t = ui::tanya_rahasia("Tempel token bot Telegram di sini")?;
-            if !t.is_empty() { ui::ok(&format!("Token Telegram diterima ({})", ui::samarkan(&t))); o.telegram_token = Some(t); }
+            o.telegram_token = terima_token("Telegram", t);
         }
         if o.discord_token.is_none() && ya_tidak("Siapkan kanal Discord?", false)? {
-            ui::petunjuk("Token dari discord.com/developers → aplikasi Anda → Bot → Reset Token.");
+            ui::petunjuk("Token dari discord.com/developers → aplikasi Anda → Bot → Reset Token. Aktifkan juga intent Message Content di halaman Bot.");
             let t = ui::tanya_rahasia("Tempel token bot Discord di sini")?;
-            if !t.is_empty() { ui::ok(&format!("Token Discord diterima ({})", ui::samarkan(&t))); o.discord_token = Some(t); }
+            o.discord_token = terima_token("Discord", t);
         }
         if o.whatsapp_token.is_none() && ya_tidak("Siapkan kanal WhatsApp Cloud API?", false)? {
             ui::petunjuk("Token dari Meta for Developers → WhatsApp → API Setup.");
             let t = ui::tanya_rahasia("Tempel token WhatsApp di sini")?;
-            if !t.is_empty() { ui::ok(&format!("Token WhatsApp diterima ({})", ui::samarkan(&t))); o.whatsapp_token = Some(t); }
+            o.whatsapp_token = terima_token("WhatsApp", t);
             let id = ui::tanya("ID nomor telepon WhatsApp", None)?;
-            if !id.is_empty() { o.whatsapp_phone_id = Some(id); }
+            if id.trim().is_empty() {
+                ui::info("⚠ ID nomor telepon WhatsApp kosong — kanal WhatsApp tidak bisa dipakai sampai WHATSAPP_PHONE_NUMBER_ID diisi.");
+            } else { o.whatsapp_phone_id = Some(id); }
+            // Daemon webhook WhatsApp mewajibkan WHATSAPP_VERIFY_TOKEN;
+            // dulu setup tidak pernah menulisnya sehingga daemon selalu
+            // melewati WhatsApp tanpa penjelasan.
+            ui::petunjuk("Token verifikasi webhook: buat kata rahasia bebas, samakan persis di Meta for Developers → WhatsApp → Configuration → Verify token.");
+            let v = ui::tanya_rahasia("Token verifikasi webhook WhatsApp (buat bebas)")?;
+            if v.trim().is_empty() {
+                ui::info("⚠ Token verifikasi WhatsApp kosong — TIDAK disimpan; daemon WhatsApp akan dilewati sampai WHATSAPP_VERIFY_TOKEN diisi (monclaw setup --whatsapp-verify-token <token>).");
+            } else {
+                ui::ok(&format!("Token verifikasi WhatsApp diterima ({})", ui::samarkan(&v)));
+                o.whatsapp_verify_token = Some(v);
+            }
         }
     }
 
@@ -356,6 +383,10 @@ fn kutip_env(v: &str) -> String {
 }
 
 pub fn urai_env(isi: &str) -> Vec<(String, String)> {
+    // .env yang disimpan editor Windows (Notepad) sering berawalan BOM;
+    // tanpa dibuang, kunci pertama jadi "\u{feff}TELEGRAM_BOT_TOKEN" dan
+    // token seolah hilang.
+    let isi = isi.strip_prefix('\u{feff}').unwrap_or(isi);
     let mut hasil = Vec::new();
     for baris in isi.lines() {
         let b = baris.trim();
@@ -381,7 +412,10 @@ pub fn muat_env_state() {
     if let Ok(state) = direktori_state() {
         if let Ok(isi) = std::fs::read_to_string(state.join(".env")) {
             for (k, v) in urai_env(&isi) {
-                if std::env::var_os(&k).is_none() { std::env::set_var(k, v); }
+                // Variabel yang sudah ada tapi KOSONG (mis. `set X=` di
+                // Windows / export kosong) tidak boleh memblokir .env.
+                let kosong = std::env::var(&k).map(|lama| lama.trim().is_empty()).unwrap_or(true);
+                if kosong && !v.trim().is_empty() { std::env::set_var(k, v); }
             }
         }
     }
@@ -394,6 +428,8 @@ pub struct HasilSetup {
     pub workspace: PathBuf,
     pub gateway: String,
     pub kanal: Vec<String>,
+    /// Peringatan yang wajib ditampilkan (mis. token kosong tidak disimpan).
+    pub peringatan: Vec<String>,
 }
 
 pub fn terapkan(o: &OpsiSetup, state: &Path, jalur_cfg: &Path) -> Hasil<HasilSetup> {
@@ -452,23 +488,46 @@ pub fn terapkan(o: &OpsiSetup, state: &Path, jalur_cfg: &Path) -> Hasil<HasilSet
         env.insert(env_nama.clone(), key.clone());
     }
     let mut kanal: Vec<String> = Vec::new();
+    let mut peringatan: Vec<String> = Vec::new();
     let mut kanal_cfg = serde_json::Map::new();
+    // Token yang diberikan tapi kosong/spasi saja: JANGAN disimpan diam-
+    // diam; catat peringatan jelas supaya setup_cmd menampilkannya.
     let catat_kanal = |nama: &str, token: &Option<String>, env_nama: &str,
                            env: &mut BTreeMap<String, String>, kanal: &mut Vec<String>,
-                           kanal_cfg: &mut serde_json::Map<String, serde_json::Value>| {
+                           kanal_cfg: &mut serde_json::Map<String, serde_json::Value>,
+                           peringatan: &mut Vec<String>| {
         if let Some(t) = token {
-            env.insert(env_nama.into(), t.clone());
+            if t.trim().is_empty() {
+                peringatan.push(format!(
+                    "Token {nama} kosong — kanal {nama} TIDAK disimpan ({env_nama} tidak ditulis) dan bot tidak akan jalan. Jalankan `monclaw setup` lagi dengan token yang benar."));
+                return;
+            }
+            env.insert(env_nama.into(), t.trim().to_string());
             kanal.push(nama.into());
             kanal_cfg.insert(nama.into(), json!({"enabled": true, "token_env": env_nama}));
         }
     };
     if !o.skip_channels {
-        catat_kanal("telegram", &o.telegram_token, "TELEGRAM_BOT_TOKEN", &mut env, &mut kanal, &mut kanal_cfg);
-        catat_kanal("discord", &o.discord_token, "DISCORD_BOT_TOKEN", &mut env, &mut kanal, &mut kanal_cfg);
-        catat_kanal("whatsapp", &o.whatsapp_token, "WHATSAPP_TOKEN", &mut env, &mut kanal, &mut kanal_cfg);
+        catat_kanal("telegram", &o.telegram_token, "TELEGRAM_BOT_TOKEN", &mut env, &mut kanal, &mut kanal_cfg, &mut peringatan);
+        catat_kanal("discord", &o.discord_token, "DISCORD_BOT_TOKEN", &mut env, &mut kanal, &mut kanal_cfg, &mut peringatan);
+        catat_kanal("whatsapp", &o.whatsapp_token, "WHATSAPP_TOKEN", &mut env, &mut kanal, &mut kanal_cfg, &mut peringatan);
         if let Some(id) = &o.whatsapp_phone_id {
-            env.insert("WHATSAPP_PHONE_NUMBER_ID".into(), id.clone());
-            if let Some(w) = kanal_cfg.get_mut("whatsapp") { w["phone_number_id_env"] = json!("WHATSAPP_PHONE_NUMBER_ID"); }
+            if id.trim().is_empty() {
+                peringatan.push("ID nomor telepon WhatsApp kosong — WHATSAPP_PHONE_NUMBER_ID tidak ditulis; kanal WhatsApp belum bisa dipakai.".into());
+            } else {
+                env.insert("WHATSAPP_PHONE_NUMBER_ID".into(), id.trim().to_string());
+                if let Some(w) = kanal_cfg.get_mut("whatsapp") { w["phone_number_id_env"] = json!("WHATSAPP_PHONE_NUMBER_ID"); }
+            }
+        }
+        if let Some(v) = &o.whatsapp_verify_token {
+            if v.trim().is_empty() {
+                peringatan.push("Token verifikasi WhatsApp kosong — WHATSAPP_VERIFY_TOKEN tidak ditulis; daemon WhatsApp akan dilewati.".into());
+            } else {
+                env.insert("WHATSAPP_VERIFY_TOKEN".into(), v.trim().to_string());
+                if let Some(w) = kanal_cfg.get_mut("whatsapp") { w["verify_token_env"] = json!("WHATSAPP_VERIFY_TOKEN"); }
+            }
+        } else if kanal.iter().any(|k| k == "whatsapp") {
+            peringatan.push("WhatsApp terpasang tanpa token verifikasi webhook: daemon WhatsApp butuh WHATSAPP_VERIFY_TOKEN. Isi lewat `monclaw setup --whatsapp-verify-token <token>` (samakan di Meta for Developers).".into());
         }
     }
     if let Some(t) = &o.gateway_token { env.insert("MONCLAW_GATEWAY_TOKEN".into(), t.clone()); }
@@ -486,7 +545,31 @@ pub fn terapkan(o: &OpsiSetup, state: &Path, jalur_cfg: &Path) -> Hasil<HasilSet
         workspace,
         gateway: format!("http://{}:{}", config.gateway.host, config.gateway.port),
         kanal,
+        peringatan,
     })
+}
+
+/// Uji kanal yang baru dikonfigurasi (token dibaca ulang dari .env yang
+/// baru ditulis, bukan dari lingkungan lama). Mengembalikan baris hasil
+/// "OK ..."/"GAGAL ... + petunjuk" per kanal; tidak pernah menggagalkan
+/// setup — token salah harus terlihat SEKARANG, bukan saat bot diam.
+pub fn uji_kanal_terpasang(kanal: &[String], env_path: &Path) -> Vec<String> {
+    // Muat nilai .env terbaru ke proses ini (timpa yang kosong/lama untuk
+    // kunci kanal) supaya uji memakai token yang baru disimpan.
+    if let Ok(isi) = std::fs::read_to_string(env_path) {
+        for (k, v) in urai_env(&isi) {
+            if !v.trim().is_empty() { std::env::set_var(k, v); }
+        }
+    }
+    let mut baris = Vec::new();
+    for nama in kanal {
+        let hasil = monclaw_channels::kanal_dari_env(nama).and_then(|k| k.uji());
+        match hasil {
+            Ok(identitas) => baris.push(format!("✔ {nama}: OK — {identitas}")),
+            Err(e) => baris.push(format!("✘ {nama}: GAGAL — {e}")),
+        }
+    }
+    baris
 }
 
 pub fn setup_cmd(args: &[String]) -> Hasil<()> {
@@ -512,6 +595,16 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
         return Err("Penyiapan dibatalkan.".into());
     }
     let hasil = terapkan(&o, &state, &jalur_cfg)?;
+    for p in &hasil.peringatan {
+        eprintln!("⚠ {p}");
+    }
+    // Uji otomatis kanal yang terpasang supaya token salah ketahuan
+    // sekarang, bukan setelah bot diam berjam-jam.
+    let hasil_uji = if hasil.kanal.is_empty() {
+        Vec::new()
+    } else {
+        uji_kanal_terpasang(&hasil.kanal, &hasil.env_path)
+    };
     if o.json {
         println!("{}", json!({
             "ok": true, "model": hasil.model,
@@ -519,6 +612,8 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
             "env": hasil.env_path.display().to_string(),
             "workspace": hasil.workspace.display().to_string(),
             "gateway": hasil.gateway, "channels": hasil.kanal,
+            "warnings": hasil.peringatan,
+            "channel_tests": hasil_uji,
         }));
     } else {
         let mut isi = vec![
@@ -529,12 +624,34 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
             format!("Gateway    {}", hasil.gateway),
         ];
         if !hasil.kanal.is_empty() { isi.push(format!("Kanal      {}", hasil.kanal.join(", "))); }
+        for p in &hasil.peringatan { isi.push(format!("⚠ {p}")); }
         ui::panel("✔ Penyiapan selesai", &isi);
-        ui::panel("Langkah berikutnya", &[
+        if !hasil_uji.is_empty() {
+            ui::panel("Uji kanal otomatis", &hasil_uji);
+        }
+        let mut langkah = vec![
             "monclaw doctor     periksa API key & kesehatan".into(),
             "monclaw tui        chat interaktif".into(),
-            "monclaw daemon     gateway + balas-otomatis kanal".into(),
-        ]);
+        ];
+        if hasil.kanal.is_empty() {
+            langkah.push("monclaw daemon     gateway + balas-otomatis kanal".into());
+        } else {
+            langkah.push("Bot HANYA membalas selama daemon jalan. Jalankan dan biarkan terbuka:".into());
+            langkah.push("  monclaw daemon".into());
+            for nama in &hasil.kanal {
+                langkah.push(format!("  (atau khusus {nama}: monclaw channels daemon {nama})"));
+            }
+            if hasil.kanal.iter().any(|k| k == "telegram") {
+                langkah.push("Lalu buka bot Telegram Anda dan kirim /start dulu, baru chat seperti biasa.".into());
+            }
+            if hasil.kanal.iter().any(|k| k == "discord") {
+                langkah.push("Discord: pastikan intent Message Content aktif (Developer Portal -> Bot) dan bot sudah diundang ke server.".into());
+            }
+            if hasil.kanal.iter().any(|k| k == "whatsapp") {
+                langkah.push("WhatsApp: arahkan webhook Meta ke daemon dan samakan Verify token dengan WHATSAPP_VERIFY_TOKEN.".into());
+            }
+        }
+        ui::panel("Langkah berikutnya", &langkah);
     }
     Ok(())
 }
@@ -587,6 +704,35 @@ mod tes {
         assert!(info_kunci("anthropic").1.contains("console.anthropic.com"));
         assert!(info_kunci("openai").1.contains("platform.openai.com"));
         assert!(info_kunci("google").1.contains("aistudio.google.com"));
+    }
+
+    #[test]
+    fn token_kosong_diperingatkan_dan_whatsapp_verify_tersimpan() {
+        let dir = std::env::temp_dir().join(format!("monclaw-setup-kosong-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let o = OpsiSetup {
+            non_interactive: true, accept_risk: true,
+            provider: Some("mock".into()),
+            telegram_token: Some("   ".into()),
+            whatsapp_token: Some("wa-token-tes".into()),
+            whatsapp_phone_id: Some("12345".into()),
+            whatsapp_verify_token: Some("verify-tes".into()),
+            ..Default::default()
+        };
+        let hasil = terapkan(&o, &dir, &dir.join("monclaw.json")).unwrap();
+        assert_eq!(hasil.kanal, vec!["whatsapp"]);
+        assert!(hasil.peringatan.iter().any(|p| p.contains("telegram") && p.contains("TIDAK disimpan")), "{:?}", hasil.peringatan);
+        let env = std::fs::read_to_string(dir.join(".env")).unwrap();
+        assert!(!env.contains("TELEGRAM_BOT_TOKEN"), "{env}");
+        assert!(env.contains("WHATSAPP_VERIFY_TOKEN=verify-tes"), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_bom_dibuang() {
+        let pasangan = urai_env("\u{feff}TELEGRAM_BOT_TOKEN=abc\nDISCORD_BOT_TOKEN=def\n");
+        assert_eq!(pasangan[0], ("TELEGRAM_BOT_TOKEN".into(), "abc".into()));
+        assert_eq!(pasangan.len(), 2);
     }
 
     #[test]

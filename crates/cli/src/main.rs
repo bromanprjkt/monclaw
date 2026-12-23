@@ -398,19 +398,40 @@ fn channels_cmd(args: &[String]) -> Hasil<()> {
     match args.first().map(|s| s.as_str()) {
         Some("list") | Some("status") | None => {
             for nama in monclaw_channels::daftar_kanal() {
+                let env = monclaw_channels::env_kanal(nama);
                 let status = match monclaw_channels::kanal_dari_env(nama) {
-                    Ok(_) => "token terisi",
-                    Err(_) => "token kosong (env belum diisi)",
+                    Ok(_) => format!("token terisi ({env}) — uji: monclaw channels test {nama}"),
+                    Err(_) => format!("belum terpasang — isi {env} lewat `monclaw setup`"),
                 };
-                println!("{nama:<10} {status}");
+                println!("{nama:<16} {status}");
             }
+            println!("\nBot hanya membalas selama `monclaw daemon` (atau `monclaw channels daemon <kanal>`) tetap jalan.");
             Ok(())
         }
         Some("test") => {
             let nama = args.get(1).ok_or("Penggunaan: monclaw channels test <telegram|discord|whatsapp>")?;
-            let kanal = monclaw_channels::kanal_dari_env(nama)?;
-            println!("{}", kanal.uji()?);
-            Ok(())
+            let kanal = monclaw_channels::kanal_dari_env(nama).map_err(|e| {
+                format!("{e} Isi lewat `monclaw setup` (tersimpan di .env state, dimuat otomatis).")
+            })?;
+            match kanal.uji() {
+                Ok(identitas) => {
+                    println!("✔ {nama} OK — {identitas}");
+                    println!("Bot hanya membalas selama daemon jalan: `monclaw daemon` atau `monclaw channels daemon {nama}` (biarkan terminal itu terbuka).");
+                    if nama == "telegram" {
+                        println!("Buka bot di Telegram dan kirim /start dulu sebelum chat.");
+                    }
+                    if nama == "discord" {
+                        println!("Catatan: uji ini hanya memeriksa token. Daemon Discord juga butuh intent Message Content aktif (discord.com/developers -> aplikasi Anda -> Bot -> Privileged Gateway Intents).");
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(format!(
+                    "✘ {nama} GAGAL — {e}{}",
+                    if nama == "discord" {
+                        " Untuk daemon balas-otomatis Discord, aktifkan juga intent Message Content di discord.com/developers -> Bot."
+                    } else { "" }
+                )),
+            }
         }
         Some("send") => {
             let (Some(nama), Some(tujuan)) = (args.get(1), args.get(2)) else {
@@ -680,20 +701,36 @@ fn daemon_cmd() -> Hasil<()> {
     );
     daemon.mulai()?;
     println!("[daemon] cron + heartbeat jalan");
-    // Kanal yang tokennya terisi di env: thread balas-otomatis masing-masing.
+    // Kanal yang tokennya terisi (bukan sekadar ada tapi kosong/spasi):
+    // thread balas-otomatis masing-masing. Alasan lewati harus jelas.
+    let env_terisi = |nama: &str| {
+        std::env::var(nama).map(|v| !v.trim().is_empty()).unwrap_or(false)
+    };
     for nama in ["telegram", "discord", "whatsapp"] {
-        let siap = match nama {
-            "telegram" => std::env::var("TELEGRAM_BOT_TOKEN").is_ok(),
-            "discord" => std::env::var("DISCORD_BOT_TOKEN").is_ok(),
-            _ => std::env::var("WHATSAPP_VERIFY_TOKEN").is_ok(),
+        let (siap, alasan) = match nama {
+            "telegram" => (env_terisi("TELEGRAM_BOT_TOKEN"),
+                "TELEGRAM_BOT_TOKEN kosong — isi lewat `monclaw setup` (token dari @BotFather)"),
+            "discord" => (env_terisi("DISCORD_BOT_TOKEN"),
+                "DISCORD_BOT_TOKEN kosong — isi lewat `monclaw setup`"),
+            _ => {
+                if !env_terisi("WHATSAPP_VERIFY_TOKEN") {
+                    (false, "WHATSAPP_VERIFY_TOKEN kosong — daemon webhook WhatsApp mewajibkannya; isi lewat `monclaw setup --whatsapp-verify-token <token>` dan samakan di Meta for Developers")
+                } else if !env_terisi("WHATSAPP_TOKEN") || !env_terisi("WHATSAPP_PHONE_NUMBER_ID") {
+                    (false, "WHATSAPP_TOKEN/WHATSAPP_PHONE_NUMBER_ID kosong — balasan WhatsApp tidak bisa dikirim; isi lewat `monclaw setup`")
+                } else {
+                    (true, "")
+                }
+            }
         };
         if siap {
+            println!("[daemon] kanal {nama} balas-otomatis dimulai");
             std::thread::spawn(move || {
                 if let Err(e) = kanal_daemon(nama) { eprintln!("[daemon] kanal {nama} berhenti: {e}"); }
             });
         } else {
-            println!("[daemon] kanal {nama} dilewati (token env kosong)");
+            println!("[daemon] kanal {nama} dilewati: {alasan}");
         }
     }
+    println!("[daemon] bot hanya membalas selama proses ini jalan (Ctrl+C berhenti). Telegram: kirim /start ke bot dulu.");
     Gateway::baru(config, state).jalankan()
 }

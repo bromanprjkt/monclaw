@@ -151,6 +151,42 @@ pub fn daftar_kanal() -> [&'static str; 28] {
     ]
 }
 
+/// Nama variabel lingkungan token utama tiap kanal (untuk pesan
+/// "isi variabel X" di `channels list`). Kosong bila tidak dikenal.
+pub fn env_kanal(nama: &str) -> &'static str {
+    match nama.trim().to_ascii_lowercase().as_str() {
+        "telegram" => "TELEGRAM_BOT_TOKEN",
+        "discord" => "DISCORD_BOT_TOKEN",
+        "whatsapp" | "wa" => "WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID (+ WHATSAPP_VERIFY_TOKEN untuk daemon webhook)",
+        "slack" => "SLACK_BOT_TOKEN",
+        "signal" => "SIGNAL_NUMBER",
+        "matrix" => "MATRIX_ACCESS_TOKEN",
+        "irc" => "IRC_HOST + IRC_NICK",
+        "webhook" => "WEBHOOK_URL",
+        "line" => "LINE_CHANNEL_ACCESS_TOKEN",
+        "mattermost" => "MATTERMOST_BASE_URL + MATTERMOST_BOT_TOKEN",
+        "googlechat" => "GOOGLE_CHAT_WEBHOOK_URL / GOOGLE_CHAT_ACCESS_TOKEN",
+        "feishu" => "FEISHU_APP_ID + FEISHU_APP_SECRET",
+        "imessage" => "IMESSAGE_BRIDGE_URL",
+        "msteams" => "MSTEAMS_WEBHOOK_URL",
+        "nextcloud-talk" => "NEXTCLOUD_BASE_URL + NEXTCLOUD_USER + NEXTCLOUD_APP_PASSWORD",
+        "synology-chat" => "SYNOLOGY_CHAT_BASE_URL + SYNOLOGY_CHAT_TOKEN",
+        "twitch" => "TWITCH_CLIENT_ID + TWITCH_ACCESS_TOKEN + TWITCH_SENDER_ID",
+        "zalo" => "ZALO_OA_ACCESS_TOKEN",
+        "sms" => "TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER",
+        "nostr" => "NOSTR_PRIVATE_KEY",
+        "buzz" => "BUZZ_RELAY_URL + BUZZ_PRIVATE_KEY",
+        "x" => "X_ACCESS_TOKEN / X_BEARER_TOKEN",
+        "a2a" => "A2A_PEER_URL / A2A_INBOUND_TOKEN",
+        "clickclack" => "CLICKCLACK_BASE_URL + CLICKCLACK_BOT_TOKEN",
+        "qa-channel" => "QA_CHANNEL_BASE_URL",
+        "raft" => "RAFT_PROFILE",
+        "tlon" => "TLON_URL + TLON_SHIP + TLON_CODE",
+        "reef" => "REEF_HANDLE + REEF_SIGNING_SECRET_KEY + REEF_ENCRYPTION_SECRET_KEY",
+        _ => "",
+    }
+}
+
 /// Buat kanal dari namanya, token dibaca dari variabel lingkungan
 /// (per kanal didokumentasikan di modulnya): TELEGRAM_BOT_TOKEN,
 /// DISCORD_BOT_TOKEN, WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID,
@@ -571,10 +607,18 @@ pub(crate) fn galat_status(layanan: &str, kode: u16, badan: &str, rahasia: Optio
         .and_then(|v| pesan_galat_api(&v))
         .unwrap_or_else(|| badan.chars().take(300).collect::<String>().trim().to_string());
     let detail = samarkan(&detail, rahasia);
+    // Petunjuk perbaikan untuk galat yang paling sering bikin bot diam.
+    let petunjuk = match (layanan, kode) {
+        ("Telegram", k) => crate::telegram::petunjuk_galat_telegram(k as i64),
+        ("Discord", 401) => " Petunjuk: token bot Discord salah/sudah direset. Ambil token baru di discord.com/developers -> aplikasi Anda -> Bot -> Reset Token, lalu `monclaw setup` lagi. Untuk daemon balas-otomatis, aktifkan juga intent Message Content di halaman Bot yang sama.",
+        ("Discord", 403) => " Petunjuk: bot tidak punya izin di channel/server itu, atau intent Message Content belum aktif (discord.com/developers -> Bot -> Privileged Gateway Intents). Undang ulang bot dengan izin Send Messages + Read Message History.",
+        ("WhatsApp", 401) => " Petunjuk: token WhatsApp kedaluwarsa/salah. Buat token baru di Meta for Developers -> WhatsApp -> API Setup, lalu `monclaw setup` lagi.",
+        _ => "",
+    };
     if detail.is_empty() {
-        format!("{layanan} menolak permintaan: HTTP {kode}.")
+        format!("{layanan} menolak permintaan: HTTP {kode}.{petunjuk}")
     } else {
-        format!("{layanan} menolak permintaan: HTTP {kode}: {detail}")
+        format!("{layanan} menolak permintaan: HTTP {kode}: {detail}{petunjuk}")
     }
 }
 

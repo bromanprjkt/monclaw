@@ -4,8 +4,8 @@
 //! untuk isi pesan di server; tanpa itu `content` bisa kosong.
 
 use crate::{
-    agen, env_wajib, id_ke_string, pastikan_id_numerik, pastikan_teks, pastikan_token,
-    tangani_respons, Kanal, PesanMasuk,
+    agen, env_opsional, env_wajib, id_ke_string, pastikan_id_numerik, pastikan_teks,
+    pastikan_token, tangani_respons, Kanal, PesanMasuk,
 };
 use monclaw_core::Hasil;
 use serde_json::{json, Value};
@@ -37,7 +37,12 @@ impl Discord {
     }
 
     pub fn dari_env() -> Hasil<Self> {
-        Self::baru(env_wajib("DISCORD_BOT_TOKEN")?)
+        let d = Self::baru(env_wajib("DISCORD_BOT_TOKEN")?)?;
+        // Override untuk mock pengujian lokal.
+        Ok(match env_opsional("DISCORD_API_BASE_URL") {
+            Some(base) => d.dengan_base_url(base),
+            None => d,
+        })
     }
 
     /// Ganti base URL (mis. untuk pengujian lokal). Tanpa garis miring akhir.
@@ -104,7 +109,12 @@ fn periksa_galat_discord(v: &Value) -> Hasil<()> {
         v.get("message").and_then(|x| x.as_str()),
         v.get("code").and_then(|x| x.as_i64()),
     ) {
-        return Err(format!("Discord menolak permintaan: {m} (kode {kode})"));
+        let petunjuk = match kode {
+            0 | 40001 => " Petunjuk: token bot salah/sudah direset; ambil token baru di discord.com/developers -> Bot -> Reset Token lalu `monclaw setup` lagi.",
+            50001 | 50013 => " Petunjuk: bot tidak punya akses/izin di channel itu, atau intent Message Content belum aktif untuk daemon (discord.com/developers -> Bot -> Privileged Gateway Intents -> Message Content). Undang ulang bot dengan izin Send Messages + Read Message History.",
+            _ => "",
+        };
+        return Err(format!("Discord menolak permintaan: {m} (kode {kode}){petunjuk}"));
     }
     Ok(())
 }
@@ -352,7 +362,11 @@ impl KlienGatewayDiscord {
     }
 
     pub fn dari_env() -> Hasil<Self> {
-        Self::baru(env_wajib("DISCORD_BOT_TOKEN")?)
+        let k = Self::baru(env_wajib("DISCORD_BOT_TOKEN")?)?;
+        Ok(match env_opsional("DISCORD_API_BASE_URL") {
+            Some(base) => k.dengan_base_rest_url(base),
+            None => k,
+        })
     }
 
     /// Ganti URL Gateway (mis. resume_gateway_url dari sesi, atau server

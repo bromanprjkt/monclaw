@@ -2,8 +2,8 @@
 //! Token dari variabel TELEGRAM_BOT_TOKEN (dari @BotFather).
 
 use crate::{
-    agen, env_wajib, id_ke_string, pastikan_teks, pastikan_token, tangani_respons, Kanal,
-    PesanMasuk,
+    agen, env_opsional, env_wajib, id_ke_string, pastikan_teks, pastikan_token, samarkan,
+    tangani_respons, Kanal, PesanMasuk,
 };
 use monclaw_core::Hasil;
 use serde_json::{json, Value};
@@ -35,7 +35,12 @@ impl Telegram {
     }
 
     pub fn dari_env() -> Hasil<Self> {
-        Self::baru(env_wajib("TELEGRAM_BOT_TOKEN")?)
+        let tg = Self::baru(env_wajib("TELEGRAM_BOT_TOKEN")?)?;
+        // Override untuk server Bot API lokal / mock pengujian.
+        Ok(match env_opsional("TELEGRAM_API_BASE_URL") {
+            Some(base) => tg.dengan_base_url(base),
+            None => tg,
+        })
     }
 
     /// Ganti base URL (mis. server Bot API lokal). Tanpa garis miring akhir.
@@ -73,13 +78,30 @@ impl Kanal for Telegram {
     /// `tujuan` adalah chat_id (angka, bisa negatif untuk grup)
     /// atau @username kanal publik.
     fn kirim(&self, tujuan: &str, teks: &str) -> Hasil<String> {
-        let payload = buat_payload_kirim_telegram(tujuan, teks)?;
-        let v = tangani_respons(
-            LAYANAN,
-            agen(&self.url("sendMessage")).post(&self.url("sendMessage")).send_json(payload),
-            Some(&self.token),
-        )?;
-        urai_kirim_telegram(&v)
+        if teks.trim().is_empty() {
+            return Err("Teks untuk Telegram kosong, tidak ada yang dikirim.".into());
+        }
+        // Bot API menolak teks >4096 karakter; balasan agen panjang
+        // dipecah jadi beberapa pesan berurutan, bukan gagal total.
+        let potongan = pecah_teks_telegram(teks, BATAS_TEKS);
+        let mut id_terakhir = String::new();
+        for (i, bagian) in potongan.iter().enumerate() {
+            let payload = buat_payload_kirim_telegram(tujuan, bagian)?;
+            let v = tangani_respons(
+                LAYANAN,
+                agen(&self.url("sendMessage")).post(&self.url("sendMessage")).send_json(payload),
+                Some(&self.token),
+            )
+            .map_err(|e| {
+                if potongan.len() > 1 {
+                    format!("{e} (gagal di potongan {}/{})", i + 1, potongan.len())
+                } else {
+                    e
+                }
+            })?;
+            id_terakhir = urai_kirim_telegram(&v)?;
+        }
+        Ok(id_terakhir)
     }
 
     fn uji(&self) -> Hasil<String> {
@@ -112,6 +134,50 @@ pub fn buat_payload_kirim_telegram(chat_id: &str, teks: &str) -> Hasil<Value> {
     Ok(json!({ "chat_id": nilai, "text": teks }))
 }
 
+/// Pecah teks jadi potongan <= `batas` karakter (aman Unicode),
+/// diutamakan putus di baris baru / spasi terdekat sebelum batas.
+pub fn pecah_teks_telegram(teks: &str, batas: usize) -> Vec<String> {
+    let batas = batas.max(1);
+    let mut hasil = Vec::new();
+    let mut sisa = teks;
+    while sisa.chars().count() > batas {
+        let ujung = sisa.char_indices().nth(batas).map(|(i, _)| i).unwrap_or(sisa.len());
+        let jendela = &sisa[..ujung];
+        // Titik putus terbaik: baris baru terakhir, else spasi terakhir,
+        // asal tidak terlalu awal (hindari potongan mungil).
+        let putus = jendela
+            .rfind('\n')
+            .filter(|&i| i > ujung / 2)
+            .map(|i| i + 1)
+            .or_else(|| jendela.rfind(' ').filter(|&i| i > ujung / 2).map(|i| i + 1))
+            .unwrap_or(ujung);
+        hasil.push(sisa[..putus].trim_end().to_string());
+        sisa = sisa[putus..].trim_start_matches(['\n', ' ']);
+        if sisa.is_empty() {
+            break;
+        }
+    }
+    if !sisa.is_empty() {
+        hasil.push(sisa.to_string());
+    }
+    if hasil.is_empty() {
+        hasil.push(String::new());
+    }
+    hasil
+}
+
+/// Petunjuk perbaikan untuk kode galat Bot API yang paling sering
+/// membuat bot "diam saja". Kosong untuk kode lain.
+pub fn petunjuk_galat_telegram(kode: i64) -> &'static str {
+    match kode {
+        401 => " Petunjuk: token bot salah atau sudah direset/dicabut di @BotFather. Ambil token baru dari @BotFather lalu jalankan `monclaw setup` lagi (atau perbarui TELEGRAM_BOT_TOKEN).",
+        409 => " Petunjuk: webhook bot sedang aktif ATAU bot yang sama sedang jalan (polling) di tempat lain. Matikan webhook (deleteWebhook) / hentikan instance lain, lalu jalankan daemon lagi.",
+        403 => " Petunjuk: bot diblokir pengguna atau dikeluarkan dari grup/kanal tujuan; minta pengguna membuka bot dan menekan /start lagi.",
+        400 => " Petunjuk: permintaan ditolak Telegram; periksa chat_id tujuan (pengguna harus pernah mengirim /start ke bot dulu).",
+        _ => "",
+    }
+}
+
 /// Periksa amplop {ok, result} Bot API; kembalikan isi `result`.
 fn hasil_telegram(v: &Value) -> Hasil<&Value> {
     if v.get("ok").and_then(|x| x.as_bool()) == Some(true) {
@@ -124,7 +190,10 @@ fn hasil_telegram(v: &Value) -> Hasil<&Value> {
         .and_then(|x| x.as_str())
         .unwrap_or("tanpa keterangan");
     Err(match v.get("error_code").and_then(|x| x.as_i64()) {
-        Some(kode) => format!("Telegram menolak permintaan: {deskripsi} (kode {kode})"),
+        Some(kode) => format!(
+            "Telegram menolak permintaan: {deskripsi} (kode {kode}){}",
+            petunjuk_galat_telegram(kode)
+        ),
         None => format!("Telegram menolak permintaan: {deskripsi}"),
     })
 }
@@ -341,10 +410,13 @@ impl Telegram {
     /// daemon mati tepat setelah mengirim tapi sebelum menyimpan offset —
     /// sifat at-least-once, bukan exactly-once).
     ///
-    /// Galat jaringan/API tidak menghentikan loop: tunggu `jeda_galat`
-    /// lalu coba lagi, kecuali `maks_putaran` sudah tercapai. Galat dari
-    /// penangan menghentikan loop dan dikembalikan (offset batch itu
-    /// tidak dimajukan). Berhenti rapi bila `berhenti` menjadi true —
+    /// Galat jaringan/API tidak menghentikan loop: dicatat ke stderr
+    /// (token tersamar), tunggu `jeda_galat`, lalu coba lagi, kecuali
+    /// `maks_putaran` sudah tercapai. Galat penangan/kirim per pesan
+    /// juga TIDAK menghentikan loop: dicatat, dicoba kirim pemberitahuan
+    /// kegagalan ke chat asal, pesan dilewati, offset tetap dimajukan
+    /// (kalau tidak, satu pesan racun memblokir bot selamanya).
+    /// Berhenti rapi bila `berhenti` menjadi true —
     /// diperiksa di antara putaran, jadi paling lama menunggu satu
     /// long-poll selesai. Mengembalikan jumlah pesan yang ditangani.
     pub fn jalankan_polling(
@@ -368,20 +440,55 @@ impl Telegram {
             match self.ambil_pesan_long_poll(offset, opsi.timeout_detik) {
                 Ok((pesan_daftar, offset_baru)) => {
                     for pesan in &pesan_daftar {
-                        if let Some(balasan) = penangan.tangani(pesan)? {
-                            self.kirim(&pesan.chat_id, &balasan)?;
+                        match penangan.tangani(pesan) {
+                            Ok(Some(balasan)) => {
+                                if let Err(e) = self.kirim(&pesan.chat_id, &balasan) {
+                                    eprintln!(
+                                        "[telegram] gagal mengirim balasan ke chat {}: {} — pesan dilewati, polling lanjut.",
+                                        pesan.chat_id,
+                                        samarkan(&e, Some(&self.token))
+                                    );
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                eprintln!(
+                                    "[telegram] gagal menangani pesan dari {} (chat {}): {} — mencoba memberi tahu chat, polling lanjut.",
+                                    pesan.pengirim,
+                                    pesan.chat_id,
+                                    samarkan(&e, Some(&self.token))
+                                );
+                                if let Err(e2) = self.kirim(
+                                    &pesan.chat_id,
+                                    "Maaf, saya gagal memproses pesan itu. Coba lagi sebentar lagi ya.",
+                                ) {
+                                    eprintln!(
+                                        "[telegram] pemberitahuan kegagalan ke chat {} juga gagal: {}",
+                                        pesan.chat_id,
+                                        samarkan(&e2, Some(&self.token))
+                                    );
+                                }
+                            }
                         }
                         tertangani += 1;
                     }
                     if let Some(o) = offset_baru {
                         offset = Some(o);
-                        offset_berkas.simpan(o)?;
+                        if let Err(e) = offset_berkas.simpan(o) {
+                            eprintln!("[telegram] gagal menyimpan offset {o}: {e} — polling lanjut, pesan lama mungkin terulang setelah restart.");
+                        }
                     }
                 }
                 Err(galat) => {
+                    let galat = samarkan(&galat, Some(&self.token));
                     if opsi.maks_putaran.map(|m| putaran >= m).unwrap_or(false) {
+                        eprintln!("[telegram] polling gagal: {galat}");
                         return Err(galat);
                     }
+                    eprintln!(
+                        "[telegram] polling gagal: {galat} — mencoba lagi dalam {:?} (bot hanya membalas selama daemon ini jalan).",
+                        opsi.jeda_galat
+                    );
                     // Tidur sepotong-sepotong supaya berhenti cepat terasa.
                     let mut sisa = opsi.jeda_galat;
                     while !sisa.is_zero() && !berhenti.load(Ordering::Relaxed) {
@@ -531,14 +638,22 @@ mod tests {
     }
 
     #[test]
-    fn polling_galat_penangan_menghentikan_tanpa_majukan_offset() {
+    fn polling_galat_penangan_tidak_membunuh_loop_offset_maju() {
         use std::sync::atomic::AtomicBool;
-        let (base, pegangan) = crate::server_mock(1, |_| {
-            (
-                200,
-                r#"{"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"text":"x","chat":{"id":1}}}]}"#
-                    .to_string(),
-            )
+        // getUpdates 1 pesan -> penangan gagal -> pemberitahuan sendMessage
+        // -> putaran 2 getUpdates kosong. Loop harus tetap hidup.
+        let (base, pegangan) = crate::server_mock(3, |permintaan| {
+            if permintaan.contains("/sendMessage") {
+                (200, r#"{"ok":true,"result":{"message_id":9}}"#.to_string())
+            } else if permintaan.contains("offset=2") {
+                (200, r#"{"ok":true,"result":[]}"#.to_string())
+            } else {
+                (
+                    200,
+                    r#"{"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"text":"x","chat":{"id":1}}}]}"#
+                        .to_string(),
+                )
+            }
         });
         let dir = std::env::temp_dir().join(format!("monclaw-tg-galat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -547,17 +662,46 @@ mod tests {
         let opsi = OpsiPollingTelegram {
             timeout_detik: 0,
             jeda_galat: Duration::from_millis(1),
-            maks_putaran: Some(3),
+            maks_putaran: Some(2),
         };
         let berhenti = AtomicBool::new(false);
         let mut penangan = |_: &PesanMasuk| Err("penangan gagal".to_string());
-        let e = tg
+        let jumlah = tg
             .jalankan_polling(&berkas, &opsi, &berhenti, &mut penangan)
-            .unwrap_err();
-        assert!(e.contains("penangan gagal"), "{e}");
-        assert_eq!(berkas.muat().unwrap(), None);
-        let _ = pegangan.join().unwrap();
+            .unwrap();
+        assert_eq!(jumlah, 1);
+        assert_eq!(berkas.muat().unwrap(), Some(2));
+        let permintaan = pegangan.join().unwrap();
+        assert!(permintaan[1].contains("/sendMessage"), "{}", permintaan[1]);
+        assert!(permintaan[1].contains("gagal memproses"), "{}", permintaan[1]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pecah_teks_panjang_dan_petunjuk_galat() {
+        let panjang = "a".repeat(9000);
+        let potongan = pecah_teks_telegram(&panjang, 4096);
+        assert_eq!(potongan.len(), 3);
+        assert!(potongan.iter().all(|p| p.chars().count() <= 4096));
+        assert_eq!(potongan.concat(), panjang);
+        let kata = format!("{} {}", "kata ".repeat(1000), "akhir");
+        let potongan = pecah_teks_telegram(&kata, 4096);
+        assert!(potongan.iter().all(|p| p.chars().count() <= 4096));
+        assert!(petunjuk_galat_telegram(401).contains("@BotFather"));
+        assert!(petunjuk_galat_telegram(409).contains("webhook"));
+        let galat = json!({"ok": false, "error_code": 409, "description": "Conflict: terminated by other getUpdates request"});
+        assert!(urai_get_me_telegram(&galat).unwrap_err().contains("instance lain"));
+    }
+
+    #[test]
+    fn kirim_panjang_dipecah_ke_mock() {
+        let (base, pegangan) = crate::server_mock(2, |_| {
+            (200, r#"{"ok":true,"result":{"message_id":7}}"#.to_string())
+        });
+        let tg = Telegram::baru("token-uji").unwrap().dengan_base_url(base);
+        let id = tg.kirim("99", &"b".repeat(5000)).unwrap();
+        assert_eq!(id, "7");
+        assert_eq!(pegangan.join().unwrap().len(), 2);
     }
 
 }
