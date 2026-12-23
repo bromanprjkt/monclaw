@@ -84,10 +84,19 @@ monclaw setup
 ```
 
 Wizard (`monclaw --setup` dan `monclaw onboard` adalah aliasnya)
-memandu pemilihan provider/model, API key, workspace, gateway, dan
-kanal pesan (Telegram/Discord/WhatsApp). Kredensial disimpan di
-`~/.monclaw/.env` (mode 0600) dan dimuat otomatis; berkas konfigurasi
-`~/.monclaw/monclaw.json` hanya menyimpan nama variabel lingkungannya.
+memandu enam langkah berpanel: provider (pilih dengan panah ↑/↓),
+model, **API key**, workspace, gateway, dan kanal pesan
+(Telegram/Discord/WhatsApp).
+
+Pada langkah API key, wizard menunjukkan dari mana key didapat
+(misalnya Anthropic Console, OpenAI Platform, Google AI Studio),
+lalu Anda **menempel key pada prompt 🔑** — ketikan disamarkan
+sebagai `••••` dan hanya empat karakter terakhir yang ditampilkan
+untuk konfirmasi. Key disimpan di `~/.monclaw/.env` (mode 0600,
+misalnya sebagai `ANTHROPIC_API_KEY`) dan dimuat otomatis setiap
+MonClaw berjalan; berkas konfigurasi `~/.monclaw/monclaw.json`
+hanya menyimpan nama variabel lingkungannya, bukan key itu sendiri.
+Provider Ollama dan mock tidak membutuhkan API key.
 
 Untuk pemasangan tanpa prompt (skrip/CI):
 
@@ -101,6 +110,7 @@ Untuk mencoba tanpa API key, gunakan `--provider mock`.
 
 ```sh
 monclaw doctor
+monclaw tui        # chat interaktif: panel, spinner, /help
 monclaw agent "halo"
 ```
 
@@ -134,6 +144,7 @@ monclaw update           # unduh, verifikasi checksum, pasang
 | --- | --- |
 | `monclaw setup` / `onboard` / `--setup` | Wizard penyiapan terpandu |
 | `monclaw update [--check]` | Memperbarui dari GitHub Releases |
+| `monclaw tui` / `chat` | TUI chat interaktif (panel sesi, gelembung pesan, spinner, perintah `/help`) |
 | `monclaw agent [--stream] <pesan>` | Menjalankan agen satu kali |
 | `monclaw gateway` | Menjalankan gateway HTTP/WebSocket |
 | `monclaw daemon` | Menjalankan gateway, cron, heartbeat, dan kanal |

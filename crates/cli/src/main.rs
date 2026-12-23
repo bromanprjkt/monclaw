@@ -3,10 +3,12 @@
 use monclaw_agent::{dengan_memori, Agen};
 use monclaw_core::*;
 use monclaw_gateway::Gateway;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::process::ExitCode;
 
 mod setup;
+mod tui;
+mod ui;
 mod update;
 mod extra;
 
@@ -17,7 +19,8 @@ Penggunaan: monclaw <perintah> [argumen]
 
 Perintah:
   setup | onboard | --setup           Wizard penyiapan (provider, API key, workspace, gateway, kanal)
-  agent [--session <id>] <pesan...>   Kirim pesan ke agen (tanpa pesan: mode interaktif)
+  agent [--session <id>] <pesan...>   Kirim pesan ke agen (tanpa pesan: TUI chat)
+  tui | chat                          TUI chat interaktif (panel, spinner, /help)
   gateway                             Jalankan gateway HTTP
   daemon                              Gateway + cron/heartbeat + balas-otomatis kanal (env token)
   status                              Tampilkan status & konfigurasi ringkas
@@ -133,7 +136,7 @@ fn status(args: &[String]) -> Hasil<()> {
             "config": jalur_config()?.display().to_string()}));
         return Ok(());
     }
-    println!("MonClaw {} (rust)", env!("CARGO_PKG_VERSION"));
+    println!("{} {}", ui::judul("🦀 MonClaw"), ui::redup(&format!("{} (rust)", env!("CARGO_PKG_VERSION"))));
     println!("Profil aktif : {}", nama_profil_aktif());
     println!("State dir    : {}", direktori_state()?.display());
     println!("Config       : {} ({})", jalur_config()?.display(),
@@ -386,24 +389,7 @@ fn agent_cmd(args: &[String]) -> Hasil<()> {
         else { println!("{}", h.jawaban); }
         return Ok(());
     }
-    println!("MonClaw interaktif (sesi {id_sesi}, model {}). Ketik /keluar untuk berhenti.",
-        config.agents.model);
-    let stdin = std::io::stdin();
-    loop {
-        print!("> ");
-        std::io::stdout().flush().ok();
-        let mut baris = String::new();
-        if stdin.lock().read_line(&mut baris).map_err(|e| e.to_string())? == 0 { break; }
-        let baris = baris.trim();
-        if baris.is_empty() { continue; }
-        if baris == "/keluar" || baris == "/exit" { break; }
-        let masukan = dengan_memori(&memori, baris);
-        match agen.putaran(&mut sesi, &masukan) {
-            Ok(h) => { println!("{}", h.jawaban); sesi.simpan(&state)?; }
-            Err(e) => eprintln!("Error: {e}"),
-        }
-    }
-    Ok(())
+    tui::jalankan(&config, &state, &id_sesi, &agen, &memori, &mut sesi)
 }
 
 // ---------- Kanal, plugin, skill, cron, MCP, migrasi, subagen ----------

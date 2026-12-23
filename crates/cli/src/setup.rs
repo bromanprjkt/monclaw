@@ -4,10 +4,11 @@
 //! config JSON; config hanya menyimpan nama variabel lingkungannya.
 //! Berkas .env itu dimuat otomatis saat CLI mulai (lihat muat_env_state).
 
+use crate::ui;
 use monclaw_core::*;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 pub const BANTUAN_SETUP: &str = "\
@@ -144,94 +145,191 @@ pub fn bawaan_provider(provider: &str) -> (String, Option<&'static str>, Option<
     }
 }
 
-fn tanya(pertanyaan: &str, bawaan: Option<&str>) -> Hasil<String> {
-    let stdin = std::io::stdin();
-    match bawaan {
-        Some(b) if !b.is_empty() => print!("{pertanyaan} [{b}]: "),
-        _ => print!("{pertanyaan}: "),
+
+fn ya_tidak(pertanyaan: &str, bawaan: bool) -> Hasil<bool> { ui::ya_tidak(pertanyaan, bawaan) }
+
+/// Di mana pengguna mendapatkan API key tiap provider.
+pub fn info_kunci(provider: &str) -> (&'static str, &'static str) {
+    match provider {
+        "anthropic" => ("Anthropic Console", "https://console.anthropic.com/settings/keys"),
+        "openai" => ("OpenAI Platform", "https://platform.openai.com/api-keys"),
+        "google" | "gemini" => ("Google AI Studio", "https://aistudio.google.com/apikey"),
+        "openrouter" => ("OpenRouter", "https://openrouter.ai/keys"),
+        "ollama" => ("Ollama lokal", "https://ollama.com/download"),
+        "custom" => ("dashboard provider kustom Anda", ""),
+        _ => ("dashboard provider", ""),
     }
-    std::io::stdout().flush().ok();
-    let mut baris = String::new();
-    stdin.lock().read_line(&mut baris).map_err(|e| e.to_string())?;
-    let v = baris.trim().to_string();
-    Ok(if v.is_empty() { bawaan.unwrap_or("").to_string() } else { v })
 }
 
-fn tanya_rahasia(pertanyaan: &str) -> Hasil<String> {
-    // Sembunyikan ketikan di Unix lewat stty bila tersedia.
-    #[cfg(unix)]
-    let _ = std::process::Command::new("stty").arg("-echo").status();
-    let hasil = tanya(pertanyaan, None);
-    #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("stty").arg("echo").status();
-        println!();
+/// Langkah API key yang eksplisit: panel menjelaskan DI MANA key
+/// dimasukkan, dari mana didapat, dan ke mana disimpan; prompt
+/// tersamar ••••; konfirmasi hanya 4 karakter terakhir.
+fn langkah_api_key(o: &mut OpsiSetup, provider: &str, env: &str) -> Hasil<()> {
+    let (sumber, url) = info_kunci(provider);
+    let state = direktori_state().map(|d| d.display().to_string()).unwrap_or_else(|_| "~/.monclaw".into());
+    let mut isi = vec![
+        format!("Di sinilah API key {provider} dimasukkan."),
+        format!("Ambil key dari {sumber}{}", if url.is_empty() { String::new() } else { format!(": {url}") }),
+        "Tempel (paste) key pada prompt 🔑 di bawah lalu tekan Enter.".into(),
+        "Ketikan disamarkan sebagai •••• agar tidak terlihat di layar.".into(),
+        format!("Key disimpan di {state}/.env sebagai {env} (mode 0600),"),
+        "BUKAN di config JSON dan tidak ikut ter-commit ke git.".into(),
+    ];
+    if let Ok(ada) = std::env::var(env) {
+        if !ada.trim().is_empty() {
+            isi.push(format!("{env} sudah terisi di lingkungan ({}) — boleh dipakai apa adanya.", ui::samarkan(&ada)));
+            ui::panel("API key", &isi);
+            let idx = ui::pilih("API key yang sudah ada?", &[
+                ("Pakai yang sudah ada", "tidak perlu menempel ulang"),
+                ("Ganti dengan key baru", "tempel key baru di prompt berikutnya"),
+            ], 0)?;
+            if idx == 0 { ui::ok(&format!("Memakai {env} yang sudah ada ({})", ui::samarkan(&ada))); return Ok(()); }
+        }
     }
-    hasil
-}
-
-fn ya_tidak(pertanyaan: &str, bawaan: bool) -> Hasil<bool> {
-    let v = tanya(&format!("{pertanyaan} (y/n)"), Some(if bawaan { "y" } else { "n" }))?;
-    Ok(matches!(v.to_ascii_lowercase().as_str(), "y" | "yes" | "ya" | "1" | "true"))
+    ui::panel("API key", &isi);
+    loop {
+        let k = ui::tanya_rahasia(&format!("Tempel API key {provider} di sini"))?;
+        if !k.is_empty() {
+            ui::ok(&format!("API key diterima ({}) — akan disimpan sebagai {env}", ui::samarkan(&k)));
+            o.api_key = Some(k);
+            return Ok(());
+        }
+        let idx = ui::pilih("API key masih kosong. Bagaimana?", &[
+            ("Coba tempel lagi", "kembali ke prompt 🔑"),
+            ("Lewati dulu", &format!("isi {env} nanti, agen belum bisa jalan tanpanya")),
+        ], 0)?;
+        if idx == 1 {
+            ui::info(&format!("Dilewati. Nanti isi {env} di {state}/.env lalu jalankan monclaw doctor."));
+            return Ok(());
+        }
+    }
 }
 
 fn interaktif(o: &mut OpsiSetup) -> Hasil<()> {
-    println!("Selamat datang di penyiapan MonClaw.");
-    println!("Agen ini dapat membaca/menulis berkas dan menjalankan perintah di mesin ini.");
+    ui::banner("wizard penyiapan — provider, API key, workspace, gateway, kanal");
+    ui::panel("Keamanan", &[
+        "Agen ini dapat membaca/menulis berkas dan menjalankan perintah".into(),
+        "di mesin ini atas nama Anda. Lanjutkan hanya bila Anda paham.".into(),
+    ]);
     if !o.accept_risk && !ya_tidak("Lanjutkan penyiapan?", true)? {
         return Err("Penyiapan dibatalkan.".into());
     }
     o.accept_risk = true;
+
+    // Langkah 1 — provider (daftar pilihan panah ala OpenClaw)
+    ui::langkah(1, 6, "Provider model");
     if o.provider.is_none() {
-        println!("\nProvider: 1) anthropic  2) openai  3) google  4) openrouter  5) ollama (lokal)  6) custom  7) mock (tes)");
-        let pilih = tanya("Pilih provider (nomor/nama)", Some("anthropic"))?;
-        o.provider = Some(match pilih.as_str() {
-            "1" => "anthropic", "2" => "openai", "3" => "google", "4" => "openrouter",
-            "5" => "ollama", "6" => "custom", "7" => "mock", lain => lain,
-        }.to_string());
+        let opsi: [(&str, &str); 7] = [
+            ("anthropic", "Claude — API key dari console.anthropic.com"),
+            ("openai", "GPT — API key dari platform.openai.com"),
+            ("google", "Gemini — API key dari aistudio.google.com"),
+            ("openrouter", "banyak model satu key — openrouter.ai"),
+            ("ollama", "model lokal, TANPA API key"),
+            ("custom", "endpoint kompatibel OpenAI (base URL + key)"),
+            ("mock", "tes saja, TANPA API key, jawaban contoh"),
+        ];
+        let idx = ui::pilih("Pilih provider", &opsi, 0)?;
+        o.provider = Some(opsi[idx].0.to_string());
     }
     let provider = o.provider.clone().unwrap();
+    ui::ok(&format!("Provider: {provider}"));
+
+    // Langkah 2 — model / base URL
+    ui::langkah(2, 6, "Model");
     if provider == "custom" && o.base_url.is_none() {
-        o.base_url = Some(tanya("Base URL provider kustom", Some("https://api.openai.com/v1"))?);
+        ui::petunjuk("Contoh: https://api.example.com/v1");
+        o.base_url = Some(ui::tanya("Base URL provider kustom", Some("https://api.openai.com/v1"))?);
     }
     let (model_bawaan, env_bawaan, _) = bawaan_provider(&provider);
     if o.model.is_none() {
-        let m = tanya("Model", if model_bawaan.is_empty() { None } else { Some(&model_bawaan) })?;
+        let m = ui::tanya("ID model", if model_bawaan.is_empty() { None } else { Some(&model_bawaan) })?;
         if !m.is_empty() { o.model = Some(m); }
     }
-    if o.api_key.is_none() && env_bawaan.is_some() {
-        let env = o.api_key_env.clone().unwrap_or_else(|| env_bawaan.unwrap().into());
-        if std::env::var(&env).map(|v| v.trim().is_empty()).unwrap_or(true) {
-            let k = tanya_rahasia(&format!("API key {provider} (kosongkan untuk isi {env} nanti)"))?;
-            if !k.is_empty() { o.api_key = Some(k); }
-        }
+    ui::ok(&format!("Model: {provider}/{}", o.model.clone().unwrap_or_else(|| model_bawaan.clone())));
+
+    // Langkah 3 — API key (inti keluhan: harus jelas di mana)
+    ui::langkah(3, 6, "API key");
+    let env_key = o.api_key_env.clone()
+        .or_else(|| env_bawaan.map(|e| e.to_string()))
+        .or_else(|| if provider == "custom" { Some("CUSTOM_API_KEY".into()) } else { None });
+    match &env_key {
+        Some(env) if o.api_key.is_none() => langkah_api_key(o, &provider, env)?,
+        Some(env) => ui::ok(&format!("API key sudah diberikan lewat --api-key ({}) → {env}",
+            ui::samarkan(o.api_key.as_deref().unwrap_or("")))),
+        None => ui::panel("API key", &[
+            format!("Provider {provider} tidak butuh API key."),
+            if provider == "ollama" { "Pastikan Ollama berjalan lokal (ollama serve).".into() }
+            else { "Mock hanya untuk tes; ganti provider untuk pemakaian asli.".into() },
+        ]),
     }
+
+    // Langkah 4 — workspace
+    ui::langkah(4, 6, "Workspace agen");
     if o.workspace.is_none() {
         let bawaan = direktori_state()?.join("workspace");
-        o.workspace = Some(tanya("Workspace agen", Some(&bawaan.display().to_string()))?);
+        ui::petunjuk("Folder kerja agen: AGENTS.md, MEMORY.md, HEARTBEAT.md dibuat di sini.");
+        o.workspace = Some(ui::tanya("Workspace agen", Some(&bawaan.display().to_string()))?);
     }
+    ui::ok(&format!("Workspace: {}", o.workspace.clone().unwrap_or_default()));
+
+    // Langkah 5 — gateway
+    ui::langkah(5, 6, "Gateway");
     if o.gateway_port.is_none() {
-        let p = tanya("Port gateway", Some("18789"))?;
+        let p = ui::tanya("Port gateway", Some("18789"))?;
         o.gateway_port = Some(p.parse().map_err(|_| format!("Port tidak valid: {p}"))?);
     }
     if o.gateway_host.is_none() && ya_tidak("Gateway dapat diakses dari jaringan lokal (LAN)?", false)? {
         o.gateway_host = Some("0.0.0.0".into());
     }
-    if !o.skip_channels {
+    ui::ok(&format!("Gateway: http://{}:{}",
+        o.gateway_host.clone().unwrap_or_else(|| "127.0.0.1".into()),
+        o.gateway_port.unwrap_or(18789)));
+
+    // Langkah 6 — kanal (token juga tersamar, jelas sumbernya)
+    ui::langkah(6, 6, "Kanal pesan (opsional)");
+    if o.skip_channels {
+        ui::petunjuk("Kanal dilewati (--skip-channels).");
+    } else {
         if o.telegram_token.is_none() && ya_tidak("Siapkan kanal Telegram?", false)? {
-            let t = tanya_rahasia("Token bot Telegram (dari @BotFather)")?;
-            if !t.is_empty() { o.telegram_token = Some(t); }
+            ui::petunjuk("Buat bot lewat @BotFather di Telegram, salin tokennya, tempel di bawah.");
+            let t = ui::tanya_rahasia("Tempel token bot Telegram di sini")?;
+            if !t.is_empty() { ui::ok(&format!("Token Telegram diterima ({})", ui::samarkan(&t))); o.telegram_token = Some(t); }
         }
         if o.discord_token.is_none() && ya_tidak("Siapkan kanal Discord?", false)? {
-            let t = tanya_rahasia("Token bot Discord")?;
-            if !t.is_empty() { o.discord_token = Some(t); }
+            ui::petunjuk("Token dari discord.com/developers → aplikasi Anda → Bot → Reset Token.");
+            let t = ui::tanya_rahasia("Tempel token bot Discord di sini")?;
+            if !t.is_empty() { ui::ok(&format!("Token Discord diterima ({})", ui::samarkan(&t))); o.discord_token = Some(t); }
         }
         if o.whatsapp_token.is_none() && ya_tidak("Siapkan kanal WhatsApp Cloud API?", false)? {
-            let t = tanya_rahasia("Token WhatsApp Cloud API")?;
-            if !t.is_empty() { o.whatsapp_token = Some(t); }
-            let id = tanya("ID nomor telepon WhatsApp", None)?;
+            ui::petunjuk("Token dari Meta for Developers → WhatsApp → API Setup.");
+            let t = ui::tanya_rahasia("Tempel token WhatsApp di sini")?;
+            if !t.is_empty() { ui::ok(&format!("Token WhatsApp diterima ({})", ui::samarkan(&t))); o.whatsapp_token = Some(t); }
+            let id = ui::tanya("ID nomor telepon WhatsApp", None)?;
             if !id.is_empty() { o.whatsapp_phone_id = Some(id); }
         }
+    }
+
+    // Ringkasan sebelum diterapkan
+    ui::panel("Ringkasan — periksa sebelum disimpan", &[
+        format!("Model      {provider}/{}", o.model.clone().unwrap_or_else(|| model_bawaan.clone())),
+        format!("API key    {}", match (&o.api_key, &env_key) {
+            (Some(k), Some(e)) => format!("{} → {e} di .env state", ui::samarkan(k)),
+            (None, Some(e)) => format!("belum diisi — isi {e} nanti"),
+            _ => "tidak dibutuhkan".into(),
+        }),
+        format!("Workspace  {}", o.workspace.clone().unwrap_or_default()),
+        format!("Gateway    http://{}:{}",
+            o.gateway_host.clone().unwrap_or_else(|| "127.0.0.1".into()), o.gateway_port.unwrap_or(18789)),
+        format!("Kanal      {}", {
+            let mut k = vec![];
+            if o.telegram_token.is_some() { k.push("telegram"); }
+            if o.discord_token.is_some() { k.push("discord"); }
+            if o.whatsapp_token.is_some() { k.push("whatsapp"); }
+            if k.is_empty() { "tidak ada".to_string() } else { k.join(", ") }
+        }),
+    ]);
+    if !ya_tidak("Simpan penyiapan ini?", true)? {
+        return Err("Penyiapan dibatalkan, tidak ada yang disimpan.".into());
     }
     Ok(())
 }
@@ -423,17 +521,20 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
             "gateway": hasil.gateway, "channels": hasil.kanal,
         }));
     } else {
-        println!("\nPenyiapan selesai.");
-        println!("  Model     : {}", hasil.model);
-        println!("  Config    : {}", hasil.config_path.display());
-        println!("  Kredensial: {} (dimuat otomatis)", hasil.env_path.display());
-        println!("  Workspace : {}", hasil.workspace.display());
-        println!("  Gateway   : {}", hasil.gateway);
-        if !hasil.kanal.is_empty() { println!("  Kanal     : {}", hasil.kanal.join(", ")); }
-        println!("\nLangkah berikutnya:");
-        println!("  monclaw doctor");
-        println!("  monclaw agent \"halo\"");
-        println!("  monclaw daemon   # gateway + kanal");
+        let mut isi = vec![
+            format!("Model      {}", hasil.model),
+            format!("Config     {}", hasil.config_path.display()),
+            format!("API key    {} (dimuat otomatis tiap monclaw jalan)", hasil.env_path.display()),
+            format!("Workspace  {}", hasil.workspace.display()),
+            format!("Gateway    {}", hasil.gateway),
+        ];
+        if !hasil.kanal.is_empty() { isi.push(format!("Kanal      {}", hasil.kanal.join(", "))); }
+        ui::panel("✔ Penyiapan selesai", &isi);
+        ui::panel("Langkah berikutnya", &[
+            "monclaw doctor     periksa API key & kesehatan".into(),
+            "monclaw tui        chat interaktif".into(),
+            "monclaw daemon     gateway + balas-otomatis kanal".into(),
+        ]);
     }
     Ok(())
 }
@@ -479,6 +580,13 @@ mod tes {
         let env2 = std::fs::read_to_string(dir.join(".env")).unwrap();
         assert!(env2.contains("ANTHROPIC_API_KEY=") && env2.contains("BARU=1"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn info_kunci_jelas_sumbernya() {
+        assert!(info_kunci("anthropic").1.contains("console.anthropic.com"));
+        assert!(info_kunci("openai").1.contains("platform.openai.com"));
+        assert!(info_kunci("google").1.contains("aistudio.google.com"));
     }
 
     #[test]
