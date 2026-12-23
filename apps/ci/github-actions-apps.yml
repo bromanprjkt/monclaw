@@ -1,0 +1,73 @@
+# Cuplikan CI untuk apps/ — SALIN job yang diinginkan ke
+# .github/workflows/ci.yml di akar repo (GitHub hanya menjalankan
+# workflow di sana; berkas ini sendiri tidak pernah jalan).
+# Belum pernah dijalankan: anggap titik awal, perbaiki di run pertama.
+name: Apps (cuplikan, belum aktif)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shared-client:
+    name: monclaw-client + UI desktop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Cek apps (tanpa smoke gateway)
+        run: sh apps/scripts/check.sh
+
+  android:
+    name: Android debug APK + unit test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Gradle wrapper (belum disimpan di repo)
+        working-directory: apps/android
+        run: gradle wrapper
+      - name: Unit test + assembleDebug
+        working-directory: apps/android
+        run: ./gradlew testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monclaw-android-debug
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+
+  ios:
+    name: iOS simulator (tanpa signing) + swift test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: XcodeGen
+        run: brew install xcodegen
+      - name: Build iOS
+        run: sh apps/scripts/build-ios.sh
+
+  desktop:
+    name: Tauri check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependensi Linux Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo check src-tauri (bukan bundling installer)
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml

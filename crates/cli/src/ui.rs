@@ -55,20 +55,46 @@ pub fn lebar() -> usize {
         .unwrap_or(84).clamp(56, 100)
 }
 
-/// Bungkus teks ke lebar kolom (per kata, hormati baris yang sudah ada).
+/// Lebar terlihat: urutan escape ANSI tidak dihitung kolom.
+fn lebar_terlihat(teks: &str) -> usize {
+    let mut lebar = 0;
+    let mut chars = teks.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // Lewati CSI: ESC [ ... huruf akhir.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c2 in chars.by_ref() {
+                    if c2.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        lebar += if (c as u32) >= 0x1F300 || "✔●○◆❯🦀🔑".contains(c) { 2 } else { 1 };
+    }
+    lebar
+}
+
+/// Bungkus teks ke lebar kolom (per kata, hormati baris yang sudah
+/// ada). Sadar ANSI: teks yang sudah di-`sebaris` (mis. **tebal**
+/// jadi escape) diukur dari lebar terlihatnya, jadi penanda tidak
+/// putus di lipatan baris.
 pub fn bungkus(teks: &str, lebar: usize) -> Vec<String> {
     let mut hasil = Vec::new();
     for baris in teks.lines() {
-        if baris.chars().count() <= lebar { hasil.push(baris.to_string()); continue; }
+        if lebar_terlihat(baris) <= lebar { hasil.push(baris.to_string()); continue; }
         let mut kini = String::new();
         for kata in baris.split_whitespace() {
-            if !kini.is_empty() && kini.chars().count() + 1 + kata.chars().count() > lebar {
+            if !kini.is_empty() && lebar_terlihat(&kini) + 1 + lebar_terlihat(kata) > lebar {
                 hasil.push(std::mem::take(&mut kini));
             }
             if !kini.is_empty() { kini.push(' '); }
-            // Kata lebih panjang dari lebar: potong keras.
+            // Kata lebih panjang dari lebar: potong keras, kecuali
+            // mengandung escape ANSI (memotongnya merusak gaya).
             let mut sisa = kata;
-            while sisa.chars().count() > lebar {
+            while lebar_terlihat(sisa) > lebar && !sisa.contains('\x1b') {
                 let potong: String = sisa.chars().take(lebar).collect();
                 hasil.push(potong);
                 sisa = &sisa[sisa.char_indices().nth(lebar).map(|(i, _)| i).unwrap_or(sisa.len())..];
@@ -357,11 +383,11 @@ pub fn render_markdown(teks: &str) {
             continue;
         }
         if di_kode { println!("    {}", kode(b)); continue; }
-        if let Some(h) = b.strip_prefix("# ") { println!("  {}", judul(h)); continue; }
-        if let Some(h) = b.strip_prefix("## ") { println!("  {}", judul(h)); continue; }
-        if let Some(h) = b.strip_prefix("### ") { println!("  {}", tebal(&aksen_lembut(h))); continue; }
+        if let Some(h) = b.strip_prefix("# ") { println!("  {}", judul(&sebaris(h))); continue; }
+        if let Some(h) = b.strip_prefix("## ") { println!("  {}", judul(&sebaris(h))); continue; }
+        if let Some(h) = b.strip_prefix("### ") { println!("  {}", tebal(&aksen_lembut(&sebaris(h)))); continue; }
         if let Some(q) = b.strip_prefix("> ") {
-            for p in bungkus(q, lebar() - 8) { println!("  {} {}", fg("#3B4D6B", "▎"), fg("#8CC8FF", &p)); }
+            for p in bungkus(&sebaris(q), lebar() - 8) { println!("  {} {}", fg("#3B4D6B", "▎"), fg("#8CC8FF", &p)); }
             continue;
         }
         let (awalan, isi) = if let Some(s) = b.strip_prefix("- ").or_else(|| b.strip_prefix("* ")) {
@@ -371,37 +397,102 @@ pub fn render_markdown(teks: &str) {
             let (n, s) = b.split_once(". ").unwrap();
             (format!("  {} ", aksen_lembut(&format!("{n}."))), s.to_string())
         } else { ("  ".to_string(), b.to_string()) };
-        for (i, potong) in bungkus(&isi, lebar() - 6).iter().enumerate() {
-            if i == 0 { println!("{awalan}{}", sebaris(potong)); }
-            else { println!("    {}", sebaris(potong)); }
+        // Gaya dulu, baru bungkus (bungkus sadar ANSI): **tebal**
+        // yang melintasi lipatan baris tidak putus penandanya.
+        for (i, potong) in bungkus(&sebaris(&isi), lebar() - 6).iter().enumerate() {
+            if i == 0 { println!("{awalan}{potong}"); }
+            else { println!("    {potong}"); }
         }
     }
 }
 
-/// **tebal** dan `kode` sebaris.
+/// Markdown sebaris ke ANSI: **tebal**/__tebal__ (1), *miring*/
+/// _miring_ (3), ~~coret~~ (9), `kode` (warna), [teks](url).
+/// Tanpa warna, penanda dibuang dan teks tetap terbaca.
 fn sebaris(teks: &str) -> String {
+    sebaris_dengan(teks, warna_aktif())
+}
+
+fn gaya_ansi(kode: &str, teks: &str, aktif: bool) -> String {
+    if aktif {
+        format!("\x1b[{kode}m{teks}\x1b[0m")
+    } else {
+        teks.to_string()
+    }
+}
+
+fn sebaris_dengan(teks: &str, aktif: bool) -> String {
     let mut hasil = String::new();
     let mut sisa = teks;
-    loop {
-        let pos_tebal = sisa.find("**");
-        let pos_kode = sisa.find('`');
-        let (pos, penanda) = match (pos_tebal, pos_kode) {
-            (Some(a), Some(b)) if a < b => (a, "**"),
-            (Some(a), None) => (a, "**"),
-            (Some(_), Some(b)) => (b, "`"),
-            (None, Some(b)) => (b, "`"),
-            (None, None) => { hasil.push_str(sisa); break; }
-        };
-        hasil.push_str(&sisa[..pos]);
-        let setelah = &sisa[pos + penanda.len()..];
-        match setelah.find(penanda) {
-            Some(akhir) => {
+    while !sisa.is_empty() {
+        if let Some(setelah) = sisa.strip_prefix('`') {
+            if let Some(akhir) = setelah.find('`') {
                 let isi = &setelah[..akhir];
-                hasil.push_str(&if penanda == "**" { tebal(isi) } else { kode(isi) });
-                sisa = &setelah[akhir + penanda.len()..];
+                hasil.push_str(&if aktif { kode(isi) } else { isi.to_string() });
+                sisa = &setelah[akhir + 1..];
+                continue;
             }
-            None => { hasil.push_str(&sisa[pos..]); break; }
         }
+        let mut cocok = false;
+        for (penanda, kode) in [
+            ("**", "1"),
+            ("__", "1"),
+            ("~~", "9"),
+            ("*", "3"),
+            ("_", "3"),
+        ] {
+            let Some(setelah) = sisa.strip_prefix(penanda) else {
+                continue;
+            };
+            if penanda == "_" && !hasil.is_empty() && !hasil.ends_with([' ', '(', '>']) {
+                continue;
+            }
+            let Some(akhir) = setelah.find(penanda) else {
+                continue;
+            };
+            let isi = &setelah[..akhir];
+            if isi.is_empty() || isi.starts_with(' ') || isi.ends_with(' ') {
+                continue;
+            }
+            if penanda == "_"
+                && setelah[akhir + 1..]
+                    .chars()
+                    .next()
+                    .map(|c| c.is_alphanumeric() || c == '_')
+                    == Some(true)
+            {
+                continue;
+            }
+            hasil.push_str(&gaya_ansi(kode, &sebaris_dengan(isi, aktif), aktif));
+            sisa = &setelah[akhir + penanda.len()..];
+            cocok = true;
+            break;
+        }
+        if cocok {
+            continue;
+        }
+        if sisa.starts_with('[') {
+            if let Some(tutup) = sisa.find("](") {
+                if let Some(akhir) = sisa[tutup + 2..].find(')') {
+                    let label = &sisa[1..tutup];
+                    let url = sisa[tutup + 2..tutup + 2 + akhir].trim();
+                    if !label.is_empty()
+                        && (url.starts_with("https://") || url.starts_with("http://"))
+                    {
+                        hasil.push_str(&format!(
+                            "{} ({})",
+                            sebaris_dengan(label, aktif),
+                            if aktif { tautan(url) } else { url.to_string() }
+                        ));
+                        sisa = &sisa[tutup + 2 + akhir + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        let mut chars = sisa.chars();
+        hasil.push(chars.next().unwrap());
+        sisa = chars.as_str();
     }
     hasil
 }
@@ -426,9 +517,30 @@ mod tes {
 
     #[test]
     fn sebaris_tanpa_warna_tetap_terbaca() {
-        std::env::set_var("NO_COLOR", "1");
-        assert_eq!(sebaris("halo **dunia** dan `kode`"), "halo dunia dan kode");
-        assert_eq!(sebaris("tanpa penanda"), "tanpa penanda");
-        std::env::remove_var("NO_COLOR");
+        assert_eq!(
+            sebaris_dengan("halo **dunia** dan `kode` *miring* ~~coret~~", false),
+            "halo dunia dan kode miring coret"
+        );
+        assert_eq!(sebaris_dengan("tanpa penanda", false), "tanpa penanda");
+        assert_eq!(
+            sebaris_dengan("nama_variabel dan **tak tertutup", false),
+            "nama_variabel dan **tak tertutup"
+        );
+    }
+
+    #[test]
+    fn sebaris_ansi_tebal_miring_coret() {
+        assert_eq!(
+            sebaris_dengan("halo **dunia**", true),
+            "halo \x1b[1mdunia\x1b[0m"
+        );
+        assert_eq!(sebaris_dengan("__tebal__", true), "\x1b[1mtebal\x1b[0m");
+        assert_eq!(sebaris_dengan("*miring*", true), "\x1b[3mmiring\x1b[0m");
+        assert_eq!(sebaris_dengan("~~coret~~", true), "\x1b[9mcoret\x1b[0m");
+        // Bungkus mengukur lebar terlihat, bukan byte escape.
+        let bergaya = sebaris_dengan("satu **dua tiga** empat", true);
+        let baris = bungkus(&bergaya, 9);
+        assert!(baris.iter().all(|b| lebar_terlihat(b) <= 9), "{baris:?}");
+        assert!(baris.join(" ").contains("\x1b[1mdua"));
     }
 }

@@ -6,3 +6,6 @@ android/app/build/
 android/local.properties
 ios/.build/
 control-ui-test/out/
+
+ios/MonClaw.xcodeproj/
+ios/DerivedData/

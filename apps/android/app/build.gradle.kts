@@ -1,6 +1,6 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
 }
 
 android {
@@ -17,7 +17,13 @@ android {
 
     buildTypes {
         release {
+            // Scaffolding: minify mati sampai aturan keep teruji di
+            // perangkat; nyalakan + uji sebelum rilis Play Store.
             isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
     compileOptions {
@@ -27,11 +33,17 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    // WebSocket klien gateway (protokol v4, lihat MainActivity).
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.appcompat)
+    // WebSocket klien gateway (protokol v4, lihat GatewayProtocol).
+    implementation(libs.okhttp)
+    testImplementation(libs.junit)
+    // org.json asli untuk unit test JVM (stub android.jar melempar).
+    testImplementation(libs.org.json)
 }

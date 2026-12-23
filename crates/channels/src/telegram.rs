@@ -81,24 +81,49 @@ impl Kanal for Telegram {
         if teks.trim().is_empty() {
             return Err("Teks untuk Telegram kosong, tidak ada yang dikirim.".into());
         }
-        // Bot API menolak teks >4096 karakter; balasan agen panjang
-        // dipecah jadi beberapa pesan berurutan, bukan gagal total.
-        let potongan = pecah_teks_telegram(teks, BATAS_TEKS);
+        // Markdown agen diubah ke HTML Telegram (**tebal** jadi
+        // <b>tebal</b>, bukan tampil mentah) dan dipecah per potongan
+        // HTML ≤4096 karakter, bukan gagal total.
+        let potongan = crate::format::potong_markdown_telegram(teks, BATAS_TEKS);
         let mut id_terakhir = String::new();
         for (i, bagian) in potongan.iter().enumerate() {
-            let payload = buat_payload_kirim_telegram(tujuan, bagian)?;
-            let v = tangani_respons(
+            let payload = buat_payload_html_telegram(tujuan, bagian)?;
+            let hasil = tangani_respons(
                 LAYANAN,
                 agen(&self.url("sendMessage")).post(&self.url("sendMessage")).send_json(payload),
                 Some(&self.token),
-            )
-            .map_err(|e| {
-                if potongan.len() > 1 {
-                    format!("{e} (gagal di potongan {}/{})", i + 1, potongan.len())
-                } else {
-                    e
+            );
+            let v = match hasil {
+                Ok(v) => v,
+                // Jaring pengaman: bila Telegram tetap menolak parse
+                // HTML, kirim potongan yang sama sebagai teks polos
+                // daripada pesan hilang.
+                Err(e) if e.contains("can't parse entities") => {
+                    let polos = teks_polos_dari_html(bagian);
+                    let payload = buat_payload_polos_telegram(tujuan, &polos)?;
+                    tangani_respons(
+                        LAYANAN,
+                        agen(&self.url("sendMessage"))
+                            .post(&self.url("sendMessage"))
+                            .send_json(payload),
+                        Some(&self.token),
+                    )
+                    .map_err(|e| {
+                        if potongan.len() > 1 {
+                            format!("{e} (gagal di potongan {}/{})", i + 1, potongan.len())
+                        } else {
+                            e
+                        }
+                    })?
                 }
-            })?;
+                Err(e) => {
+                    return Err(if potongan.len() > 1 {
+                        format!("{e} (gagal di potongan {}/{})", i + 1, potongan.len())
+                    } else {
+                        e
+                    });
+                }
+            };
             id_terakhir = urai_kirim_telegram(&v)?;
         }
         Ok(id_terakhir)
@@ -116,22 +141,64 @@ impl Kanal for Telegram {
 
 // ---------- Fungsi murni (tanpa jaringan) ----------
 
-pub fn buat_payload_kirim_telegram(chat_id: &str, teks: &str) -> Hasil<Value> {
-    pastikan_teks(LAYANAN, teks, BATAS_TEKS)?;
+fn nilai_chat_id_telegram(chat_id: &str) -> Hasil<Value> {
     let tujuan = chat_id.trim();
-    let nilai = if let Ok(n) = tujuan.parse::<i64>() {
-        json!(n)
+    if let Ok(n) = tujuan.parse::<i64>() {
+        Ok(json!(n))
     } else if tujuan.len() > 1
         && tujuan.starts_with('@')
         && tujuan[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
-        json!(tujuan)
+        Ok(json!(tujuan))
     } else {
-        return Err(format!(
+        Err(format!(
             "chat_id Telegram tidak valid: {chat_id:?} (harus angka atau @username)."
-        ));
-    };
-    Ok(json!({ "chat_id": nilai, "text": teks }))
+        ))
+    }
+}
+
+/// Payload dari markdown agen: diubah ke HTML + `parse_mode: "HTML"`
+/// supaya `**tebal**` tampil tebal, bukan mentah.
+pub fn buat_payload_kirim_telegram(chat_id: &str, teks: &str) -> Hasil<Value> {
+    let html = crate::format::markdown_ke_html_telegram(teks);
+    buat_payload_html_telegram(chat_id, &html)
+}
+
+/// Payload dari HTML hasil `format::markdown_ke_html_telegram`
+/// (sudah ter-escape; jangan beri HTML mentah dari luar).
+pub fn buat_payload_html_telegram(chat_id: &str, html: &str) -> Hasil<Value> {
+    pastikan_teks(LAYANAN, html, BATAS_TEKS)?;
+    Ok(json!({
+        "chat_id": nilai_chat_id_telegram(chat_id)?,
+        "text": html,
+        "parse_mode": "HTML",
+    }))
+}
+
+/// Payload teks polos tanpa parse_mode (fallback parse HTML gagal).
+pub fn buat_payload_polos_telegram(chat_id: &str, teks: &str) -> Hasil<Value> {
+    pastikan_teks(LAYANAN, teks, BATAS_TEKS)?;
+    Ok(json!({ "chat_id": nilai_chat_id_telegram(chat_id)?, "text": teks }))
+}
+
+/// Lepas tag HTML hasil konverter dan buka escape-nya, untuk
+/// fallback teks polos.
+pub fn teks_polos_dari_html(html: &str) -> String {
+    let mut hasil = String::new();
+    let mut di_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => di_tag = true,
+            '>' => di_tag = false,
+            _ if !di_tag => hasil.push(c),
+            _ => {}
+        }
+    }
+    hasil
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
 }
 
 /// Pecah teks jadi potongan <= `batas` karakter (aman Unicode),
@@ -508,8 +575,11 @@ mod tests {
 
     #[test]
     fn payload_kirim_angka_dan_username() {
-        let p = buat_payload_kirim_telegram("-100123", "halo").unwrap();
-        assert_eq!(p, json!({ "chat_id": -100123, "text": "halo" }));
+        let p = buat_payload_kirim_telegram("-100123", "halo **dunia** <x>").unwrap();
+        assert_eq!(p, json!({ "chat_id": -100123,
+            "text": "halo <b>dunia</b> &lt;x&gt;", "parse_mode": "HTML" }));
+        assert_eq!(teks_polos_dari_html("halo <b>dunia</b> &lt;x&gt; &amp; y"),
+            "halo dunia <x> & y");
         let p = buat_payload_kirim_telegram("@kanalku", "halo").unwrap();
         assert_eq!(p["chat_id"], "@kanalku");
         assert!(buat_payload_kirim_telegram("bukan id", "halo").is_err());

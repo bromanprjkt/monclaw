@@ -1580,8 +1580,8 @@ pub(crate) fn workspace_agen(params: &Value, ctx: &KonteksProtokol)
 }
 
 const BERKAS_BOOTSTRAP: &[&str] = &[
-    "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "MEMORY.md",
-    "HEARTBEAT.md", "TOOLS.md",
+    "AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md", "BOOTSTRAP.md",
+    "MEMORY.md", "HEARTBEAT.md", "TOOLS.md",
 ];
 
 fn agents_files_list(params: &Value, ctx: &KonteksProtokol) -> HasilMetode {
@@ -2659,26 +2659,30 @@ fn models_auth_status(ctx: &KonteksProtokol) -> HasilMetode {
     Ok(json!({"providers": providers}))
 }
 
-/// Katalog tool inti (cermin RegistriTool::bawaan crate tools +
-/// tool memori agen; gateway tidak bergantung langsung ke crate tools).
+/// Katalog tool agen: cermin langsung registri bawaan agen (tool inti
+/// + ekstensi native `web_search`/`github_search`/`github_read`),
+/// bukan daftar statis yang bisa drift. Tool plugin/MCP per-config
+/// tidak di sini. `exec` disembunyikan bila dimatikan di config.
 fn tools_catalog(ctx: &KonteksProtokol) -> HasilMetode {
     let config = ctx.registry.config.lock()
         .unwrap_or_else(|e| e.into_inner()).clone();
-    let mut tools = vec![
-        ("read", "Baca isi berkas teks di workspace"),
-        ("write", "Tulis berkas teks di workspace (menimpa isi lama)"),
-        ("list", "Daftar isi direktori di workspace"),
-        ("search", "Cari teks di berkas workspace (rekursif, maks 50 hasil)"),
-        ("web_fetch", "Ambil URL http/https (GET), kupas HTML jadi teks"),
-        ("media_info", "Info berkas media di workspace (magic bytes, dimensi)"),
-    ];
-    if config.tools.exec_enabled {
-        tools.push(("exec", "Jalankan perintah shell di workspace dengan timeout"));
-    }
-    let daftar: Vec<Value> = tools.into_iter().map(|(nama, deskripsi)| json!({
-        "name": nama, "description": deskripsi, "source": "core",
-        "enabled": true,
-    })).collect();
+    let daftar: Vec<Value> = monclaw_agent::registri_tool_bawaan()
+        .definisi_mentah()
+        .into_iter()
+        .filter(|(nama, _, _)| config.tools.exec_enabled || nama != "exec")
+        .map(|(nama, deskripsi, skema)| {
+            let sumber = if matches!(nama.as_str(),
+                "web_search" | "github_search" | "github_read") {
+                "extensions"
+            } else {
+                "core"
+            };
+            json!({
+                "name": nama, "description": deskripsi, "source": sumber,
+                "enabled": true, "parameters": skema,
+            })
+        })
+        .collect();
     Ok(json!({"tools": daftar, "agentId": AGEN_BAWAAN}))
 }
 

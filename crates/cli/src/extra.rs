@@ -53,21 +53,6 @@ pub fn sessions_cmd(args: &[String]) -> Hasil<()> {
     }
 }
 
-pub fn agents_cmd(args: &[String]) -> Hasil<()> {
-    let c = Config::muat()?;
-    match args.first().map(|s| s.as_str()) {
-        Some("list") | None => {
-            let nama = c.lain.get("agent_name").and_then(|v| v.as_str()).unwrap_or("utama");
-            println!("{nama:<16} model {} workspace {}",
-                c.agents.model,
-                c.agents.workspace.as_deref().unwrap_or("-"));
-            for m in &c.agents.fallback_models { println!("  cadangan: {m}"); }
-            Ok(())
-        }
-        Some(lain) => Err(format!("Sub-perintah agents tidak dikenal: {lain} (list)")),
-    }
-}
-
 pub fn backup_cmd(args: &[String]) -> Hasil<()> {
     let state = direktori_state()?;
     match args.first().map(|s| s.as_str()) {
@@ -127,7 +112,7 @@ pub fn message_cmd(args: &[String]) -> Hasil<()> {
 
 pub fn completion_cmd(args: &[String]) -> Hasil<()> {
     let shell = args.first().map(|s| s.as_str()).unwrap_or("bash");
-    let perintah = "setup onboard configure update agent gateway daemon status doctor health dashboard config models profile memory tools channels plugins skills cron mcp migrate subagent sessions agents backup reset message completion";
+    let perintah = "setup onboard configure update agent gateway daemon status doctor health dashboard config models profile memory tools channels plugins skills cron mcp migrate subagent sessions agents backup reset message completion nodes devices pair qr acp infer capability templates database storage hooks secrets audit triage";
     match shell {
         "bash" => println!("complete -W \"{perintah}\" monclaw"),
         "zsh" => println!("#compdef monclaw\n_arguments '1:perintah:({perintah})'"),

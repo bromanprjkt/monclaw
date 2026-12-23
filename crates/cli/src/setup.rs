@@ -40,6 +40,8 @@ Opsi:
   --whatsapp-phone-number-id <id>  ID nomor telepon WhatsApp
   --whatsapp-verify-token <token>  Token verifikasi webhook WhatsApp (wajib untuk daemon WhatsApp; bebas Anda buat, samakan di Meta)
   --skip-channels            Lewati penyiapan kanal
+  --autostart                Pasang & mulai service auto-start (bot membalas tanpa daemon manual)
+  --no-autostart             Jangan tawarkan auto-start
   --skip-bootstrap           Jangan buat berkas workspace awal
   --force                    Timpa config yang sudah ada tanpa bertanya
   --json                     Ringkasan hasil sebagai JSON (tanpa rahasia)
@@ -70,6 +72,7 @@ pub struct OpsiSetup {
     pub whatsapp_phone_id: Option<String>,
     pub whatsapp_verify_token: Option<String>,
     pub skip_channels: bool,
+    pub autostart: Option<bool>,
     pub skip_bootstrap: bool,
     pub force: bool,
     pub json: bool,
@@ -93,6 +96,8 @@ pub fn urai_opsi(args: &[String]) -> Hasil<OpsiSetup> {
             "--non-interactive" => o.non_interactive = true,
             "--accept-risk" => o.accept_risk = true,
             "--skip-channels" => o.skip_channels = true,
+            "--autostart" | "--enable-autostart" => o.autostart = Some(true),
+            "--no-autostart" => o.autostart = Some(false),
             "--skip-bootstrap" => o.skip_bootstrap = true,
             "--force" | "--yes" => o.force = true,
             "--json" => o.json = true,
@@ -270,7 +275,7 @@ fn interaktif(o: &mut OpsiSetup) -> Hasil<()> {
     ui::langkah(4, 6, "Workspace agen");
     if o.workspace.is_none() {
         let bawaan = direktori_state()?.join("workspace");
-        ui::petunjuk("Folder kerja agen: AGENTS.md, MEMORY.md, HEARTBEAT.md dibuat di sini.");
+        ui::petunjuk("Folder kerja agen: AGENTS.md, SOUL.md, IDENTITY.md, USER.md, BOOTSTRAP.md, MEMORY.md, HEARTBEAT.md dibuat di sini (yang belum ada saja).");
         o.workspace = Some(ui::tanya("Workspace agen", Some(&bawaan.display().to_string()))?);
     }
     ui::ok(&format!("Workspace: {}", o.workspace.clone().unwrap_or_default()));
@@ -452,11 +457,10 @@ pub fn terapkan(o: &OpsiSetup, state: &Path, jalur_cfg: &Path) -> Hasil<HasilSet
     std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
     if !o.skip_bootstrap {
-        for (nama, isi) in [
-            ("AGENTS.md", "# AGENTS.md\n\nInstruksi kerja agen MonClaw di workspace ini.\n"),
-            ("MEMORY.md", "# MEMORY.md\n\nCatatan jangka panjang agen.\n"),
-            ("HEARTBEAT.md", "# HEARTBEAT.md\n\nTugas berkala heartbeat (kosong = tidak ada).\n"),
-        ] {
+        // Template workspace penuh ala OpenClaw (satu sumber di crate
+        // agent, yang juga menyusun prompt dari berkas ini). Hanya
+        // berkas yang belum ada; punya pengguna tidak ditimpa.
+        for (nama, isi) in monclaw_agent::TEMPLATE_WORKSPACE {
             let p = workspace.join(nama);
             if !p.exists() { std::fs::write(&p, isi).map_err(|e| e.to_string())?; }
         }
@@ -605,6 +609,17 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
     } else {
         uji_kanal_terpasang(&hasil.kanal, &hasil.env_path)
     };
+    // Tawarkan auto-start: tanpa ini bot hanya membalas selama daemon
+    // dijalankan manual — penyebab klasik kanal "diam" setelah reboot.
+    let mau_autostart = match o.autostart {
+        Some(v) => v,
+        None => !o.non_interactive && interaktif_tty && ya_tidak(
+            "Aktifkan auto-start? MonClaw dipasang sebagai service sistem dan langsung jalan, jadi bot membalas tanpa menjalankan daemon manual (termasuk setelah reboot)",
+            true)?,
+    };
+    let hasil_autostart: Option<Result<String, String>> = if mau_autostart {
+        Some(crate::lanjut::aktifkan_autostart())
+    } else { None };
     if o.json {
         println!("{}", json!({
             "ok": true, "model": hasil.model,
@@ -614,6 +629,11 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
             "gateway": hasil.gateway, "channels": hasil.kanal,
             "warnings": hasil.peringatan,
             "channel_tests": hasil_uji,
+            "autostart": match &hasil_autostart {
+                Some(Ok(d)) => json!({"enabled": true, "detail": d}),
+                Some(Err(e)) => json!({"enabled": false, "error": e}),
+                None => json!({"enabled": false}),
+            },
         }));
     } else {
         let mut isi = vec![
@@ -629,15 +649,31 @@ pub fn setup_cmd(args: &[String]) -> Hasil<()> {
         if !hasil_uji.is_empty() {
             ui::panel("Uji kanal otomatis", &hasil_uji);
         }
+        match &hasil_autostart {
+            Some(Ok(d)) => ui::panel("Auto-start aktif", &[
+                format!("✔ {d}."),
+                "Bot membalas sendiri tanpa daemon manual, termasuk setelah reboot.".into(),
+                "Kelola: monclaw daemon status | stop | logs".into(),
+            ]),
+            Some(Err(e)) => ui::panel("Auto-start gagal", &[
+                format!("✘ {e}"),
+                "Coba manual: monclaw daemon install && monclaw daemon start".into(),
+            ]),
+            None => {}
+        }
         let mut langkah = vec![
             "monclaw doctor     periksa API key & kesehatan".into(),
             "monclaw tui        chat interaktif".into(),
         ];
-        if hasil.kanal.is_empty() {
-            langkah.push("monclaw daemon     gateway + balas-otomatis kanal".into());
+        if matches!(hasil_autostart, Some(Ok(_))) {
+            langkah.push("Auto-start aktif: bot sudah jalan sebagai service, tidak perlu daemon manual.".into());
+        } else if hasil.kanal.is_empty() {
+            langkah.push("monclaw gateway    gateway + kanal balas-otomatis (auto-start)".into());
+            langkah.push("monclaw daemon install && monclaw daemon start   auto-start sebagai service".into());
         } else {
-            langkah.push("Bot HANYA membalas selama daemon jalan. Jalankan dan biarkan terbuka:".into());
-            langkah.push("  monclaw daemon".into());
+            langkah.push("Bot membalas selama gateway/daemon jalan (kanal menyala otomatis bersama gateway).".into());
+            langkah.push("  monclaw gateway".into());
+            langkah.push("Agar selalu jalan termasuk setelah reboot: monclaw daemon install && monclaw daemon start".into());
             for nama in &hasil.kanal {
                 langkah.push(format!("  (atau khusus {nama}: monclaw channels daemon {nama})"));
             }
@@ -691,7 +727,12 @@ mod tes {
         let env = std::fs::read_to_string(dir.join(".env")).unwrap();
         assert!(env.contains("ANTHROPIC_API_KEY=kunci-rahasia-tes"));
         assert!(env.contains("TELEGRAM_BOT_TOKEN=token-telegram-tes"));
-        assert!(dir.join("workspace/AGENTS.md").exists());
+        for berkas in ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md",
+                       "BOOTSTRAP.md", "MEMORY.md", "HEARTBEAT.md"] {
+            assert!(dir.join("workspace").join(berkas).exists(), "{berkas} belum dibuat");
+        }
+        assert!(std::fs::read_to_string(dir.join("workspace/SOUL.md")).unwrap()
+            .contains("Kamu bukan chatbot"));
         // Gabung .env mempertahankan kunci lama.
         tulis_env(&dir.join(".env"), &BTreeMap::from([("BARU".into(), "1".into())])).unwrap();
         let env2 = std::fs::read_to_string(dir.join(".env")).unwrap();

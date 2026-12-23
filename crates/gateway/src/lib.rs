@@ -3,6 +3,7 @@
 //! Bila config gateway.token_env terisi, wajib header Authorization: Bearer <token>.
 
 pub mod ed25519;
+pub mod kanal_auto;
 pub mod lanjut;
 pub mod methods;
 pub mod protocol;
@@ -38,6 +39,9 @@ impl Gateway {
         let pendengar = TcpListener::bind(&alamat)
             .map_err(|e| format!("Gateway gagal bind {alamat}: {e}"))?;
         println!("MonClaw gateway jalan di http://{alamat} (Ctrl+C untuk berhenti)");
+        // Kanal balas-otomatis ikut menyala bersama gateway — tidak
+        // perlu daemon manual terpisah (opt-out: MONCLAW_GATEWAY_CHANNELS=0).
+        kanal_auto::mulai_kanal_otomatis(&self.config, &self.state_dir);
         let bersama = Arc::new(Mutex::new(())); // serialisasi putaran agen
         for aliran in pendengar.incoming() {
             let Ok(mut aliran) = aliran else { continue };

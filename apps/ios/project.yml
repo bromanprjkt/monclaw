@@ -10,6 +10,9 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - Sources/MonClawApp
+      # Satu target: GatewayClient memakai #if canImport agar bentuk
+      # SPM (modul terpisah) dan XcodeGen (satu target) dua-duanya jalan.
+      - Sources/MonClawProtocol
     info:
       path: Sources/MonClawApp/Info.plist
     settings:

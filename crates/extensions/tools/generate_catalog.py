@@ -22,6 +22,10 @@ Primary kind (mutually exclusive), by manifest evidence, in priority order:
              monclaw.plugin.json manifest
 Secondary capabilities are preserved in the categories/channels/providers/tools
 fields, so e.g. a channel that also ships tools keeps its tool list.
+Bundle-manifest metadata is embedded too: manifest `id` (may differ from the
+directory name, e.g. kimi-coding -> kimi), display name, description,
+enabledByDefault, activation.onStartup, setup env var names (names only,
+never values), and contract keys.
 """
 import json
 import os
@@ -112,15 +116,32 @@ def main():
         contracts = (manifest or {}).get("contracts") or {}
         if not isinstance(contracts, dict):
             contracts = {}
+        m = manifest or {}
+        env_vars = []
+        setup = m.get("setup") or {}
+        if isinstance(setup, dict):
+            for prov in setup.get("providers") or []:
+                if isinstance(prov, dict):
+                    for var in str_list(prov.get("envVars")):
+                        if var not in env_vars:
+                            env_vars.append(var)
+        activation = m.get("activation") or {}
         rows.append({
             "name": name,
+            "id": m.get("id") if isinstance(m.get("id"), str) and m.get("id") else name,
             "kind": kind,
             "entry": entry_of(root, name),
             "manifest": manifest is not None,
-            "categories": str_list((manifest or {}).get("categories")),
-            "channels": str_list((manifest or {}).get("channels")),
-            "providers": str_list((manifest or {}).get("providers")),
+            "display_name": m.get("name") if isinstance(m.get("name"), str) else "",
+            "description": m.get("description") if isinstance(m.get("description"), str) else "",
+            "enabled_by_default": m.get("enabledByDefault") if isinstance(m.get("enabledByDefault"), bool) else None,
+            "on_startup": bool(activation.get("onStartup")) if isinstance(activation, dict) else False,
+            "categories": str_list(m.get("categories")),
+            "channels": str_list(m.get("channels")),
+            "providers": str_list(m.get("providers")),
             "tools": str_list(contracts.get("tools")),
+            "contracts": sorted(contracts.keys()),
+            "env_vars": env_vars,
         })
 
     lines = [
@@ -166,36 +187,73 @@ def main():
         "",
         "/// Satu baris katalog: nama direktori/berkas di `extensions/`, jenis",
         "/// utama, dan jalur entry relatif terhadap `extensions/` (kosong bila",
-        "/// tidak ada entry, mis. direktori pendukung tes).",
+        "/// tidak ada entry, mis. direktori pendukung tes). Field manifest",
+        "/// (`id`, `display_name`, dst.) kosong/None untuk entri tanpa manifest.",
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]",
         "pub struct EntriKatalog {",
         "    pub name: &'static str,",
+        "    /// `id` manifest; bisa beda dari nama direktori (kimi-coding -> kimi).",
+        "    pub id: &'static str,",
         "    pub kind: JenisEkstensi,",
         "    pub entry: &'static str,",
         "    /// Punya `monclaw.plugin.json` yang terbaca.",
         "    pub manifest: bool,",
+        "    pub display_name: &'static str,",
+        "    pub description: &'static str,",
+        "    /// `enabledByDefault` manifest; None = tidak dinyatakan.",
+        "    pub enabled_by_default: Option<bool>,",
+        "    /// `activation.onStartup` manifest.",
+        "    pub on_startup: bool,",
         "    pub categories: &'static [&'static str],",
         "    pub channels: &'static [&'static str],",
         "    pub providers: &'static [&'static str],",
         "    pub tools: &'static [&'static str],",
+        "    /// Kunci `contracts` manifest (tools, webSearchProviders, ...).",
+        "    pub contracts: &'static [&'static str],",
+        "    /// Nama variabel env dari `setup.providers[].envVars` (nama saja).",
+        "    pub env_vars: &'static [&'static str],",
         "}",
         "",
         "pub const KATALOG_EKSTENSI: &[EntriKatalog] = &[",
     ]
     for r in rows:
+        enabled = {True: "Some(true)", False: "Some(false)", None: "None"}[r["enabled_by_default"]]
         lines.append(
-            "    EntriKatalog { name: %s, kind: JenisEkstensi::%s, entry: %s, "
-            "manifest: %s, categories: %s, channels: %s, providers: %s, tools: %s },"
-            % (rust_str(r["name"]), r["kind"], rust_str(r["entry"]),
+            "    EntriKatalog { name: %s, id: %s, kind: JenisEkstensi::%s, entry: %s, "
+            "manifest: %s, display_name: %s, description: %s, "
+            "enabled_by_default: %s, on_startup: %s, categories: %s, "
+            "channels: %s, providers: %s, tools: %s, contracts: %s, env_vars: %s },"
+            % (rust_str(r["name"]), rust_str(r["id"]), r["kind"], rust_str(r["entry"]),
                "true" if r["manifest"] else "false",
+               rust_str(r["display_name"]), rust_str(r["description"]),
+               enabled, "true" if r["on_startup"] else "false",
                rust_slice(r["categories"]), rust_slice(r["channels"]),
-               rust_slice(r["providers"]), rust_slice(r["tools"])))
+               rust_slice(r["providers"]), rust_slice(r["tools"]),
+               rust_slice(r["contracts"]), rust_slice(r["env_vars"])))
     lines += [
         "];",
         "",
         "/// Cari entri katalog menurut nama direktori (persis, peka huruf).",
         "pub fn cari_katalog(nama: &str) -> Option<&'static EntriKatalog> {",
         "    KATALOG_EKSTENSI.iter().find(|e| e.name == nama)",
+        "}",
+        "",
+        "/// Cari menurut `id` manifest (atau nama direktori bila sama).",
+        "pub fn cari_katalog_id(id: &str) -> Option<&'static EntriKatalog> {",
+        "    KATALOG_EKSTENSI.iter().find(|e| e.id == id)",
+        "}",
+        "",
+        "/// Cari menurut id provider/channel/tool yang dideklarasikan entri.",
+        "pub fn cari_katalog_kemampuan(id: &str) -> Option<&'static EntriKatalog> {",
+        "    KATALOG_EKSTENSI.iter().find(|e| {",
+        "        e.providers.contains(&id) || e.channels.contains(&id) || e.tools.contains(&id)",
+        "    })",
+        "}",
+        "",
+        "/// Entri yang mendeklarasikan kunci kontrak tertentu, mis.",
+        "/// `webSearchProviders` atau `speechProviders`.",
+        "pub fn katalog_per_kontrak(kontrak: &str) -> Vec<&'static EntriKatalog> {",
+        "    KATALOG_EKSTENSI.iter().filter(|e| e.contracts.contains(&kontrak)).collect()",
         "}",
         "",
         "/// Semua entri berjenis tertentu, urutan katalog (alfabetis).",
@@ -243,6 +301,16 @@ def main():
         "            assert!(e.channels.contains(&nama));",
         "        }",
         "        assert_eq!(cari_katalog(\"anthropic\").unwrap().kind, JenisEkstensi::Provider);",
+        "        // id manifest bisa beda dari nama direktori; keduanya bisa dicari.",
+        "        assert_eq!(cari_katalog(\"kimi-coding\").unwrap().id, \"kimi\");",
+        "        assert_eq!(cari_katalog_id(\"kimi\").unwrap().name, \"kimi-coding\");",
+        "        assert_eq!(cari_katalog_kemampuan(\"tavily_search\").unwrap().name, \"tavily\");",
+        "        assert!(katalog_per_kontrak(\"webSearchProviders\").len() >= 10);",
+        "        let anthropic = cari_katalog(\"anthropic\").unwrap();",
+        "        assert_eq!(anthropic.display_name, \"Anthropic\");",
+        "        assert_eq!(anthropic.enabled_by_default, Some(true));",
+        "        assert!(anthropic.on_startup);",
+        "        assert!(anthropic.env_vars.contains(&\"ANTHROPIC_API_KEY\"));",
         "        assert_eq!(cari_katalog(\"browser\").unwrap().kind, JenisEkstensi::Tool);",
         "        // Berkas lepas dan direktori tanpa manifest: other, jujur.",
         "        let tsconfig = cari_katalog(\"tsconfig.json\").unwrap();",

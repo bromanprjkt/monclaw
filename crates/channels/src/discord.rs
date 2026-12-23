@@ -82,10 +82,31 @@ impl Kanal for Discord {
     /// `tujuan` adalah channel_id (angka snowflake).
     fn kirim(&self, tujuan: &str, teks: &str) -> Hasil<String> {
         let channel_id = pastikan_id_numerik(LAYANAN, "Channel id", tujuan)?;
-        let payload = buat_payload_kirim_discord(teks)?;
-        let req = self.permintaan("POST", &format!("/channels/{channel_id}/messages"));
-        let v = tangani_respons(LAYANAN, req.send_json(payload), Some(&self.token))?;
-        urai_kirim_discord(&v)
+        if teks.trim().is_empty() {
+            return Err("Teks untuk Discord kosong, tidak ada yang dikirim.".into());
+        }
+        // Markdown diteruskan apa adanya (Discord merender **tebal**
+        // sendiri); balasan >2000 karakter dipecah berurutan tanpa
+        // memutus penanda tebal/pagar kode.
+        let potongan = crate::format::potong_markdown_discord(
+            &crate::format::markdown_discord(teks),
+            BATAS_TEKS,
+        );
+        let mut id_terakhir = String::new();
+        for (i, bagian) in potongan.iter().enumerate() {
+            let payload = buat_payload_kirim_discord(bagian)?;
+            let req = self.permintaan("POST", &format!("/channels/{channel_id}/messages"));
+            let v = tangani_respons(LAYANAN, req.send_json(payload), Some(&self.token))
+                .map_err(|e| {
+                    if potongan.len() > 1 {
+                        format!("{e} (gagal di potongan {}/{})", i + 1, potongan.len())
+                    } else {
+                        e
+                    }
+                })?;
+            id_terakhir = urai_kirim_discord(&v)?;
+        }
+        Ok(id_terakhir)
     }
 
     fn uji(&self) -> Hasil<String> {
@@ -97,9 +118,11 @@ impl Kanal for Discord {
 
 // ---------- Fungsi murni (tanpa jaringan) ----------
 
+/// Payload Discord: markdown diteruskan apa adanya (passthrough),
+/// Discord yang merender `**tebal**` dan kawan-kawannya.
 pub fn buat_payload_kirim_discord(teks: &str) -> Hasil<Value> {
     pastikan_teks(LAYANAN, teks, BATAS_TEKS)?;
-    Ok(json!({ "content": teks }))
+    Ok(json!({ "content": crate::format::markdown_discord(teks) }))
 }
 
 /// Galat Discord berbentuk {message, code}; objek pengguna/pesan normal
@@ -684,8 +707,9 @@ mod tests {
     #[test]
     fn payload_kirim_dan_batas() {
         assert_eq!(
-            buat_payload_kirim_discord("halo").unwrap(),
-            json!({ "content": "halo" })
+            buat_payload_kirim_discord("halo **dunia**").unwrap(),
+            json!({ "content": "halo **dunia**" }),
+            "markdown Discord passthrough, tidak di-escape/dikonversi"
         );
         assert!(buat_payload_kirim_discord("").is_err());
         assert!(buat_payload_kirim_discord(&"a".repeat(2001)).is_err());

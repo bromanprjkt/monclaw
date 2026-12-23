@@ -1,20 +1,26 @@
 # MonClaw Android (scaffolding)
 
 Skeleton Kotlin satu Activity: input URL gateway + token, tombol
-hubungkan/health/kirim, log. WebSocket memakai OkHttp; frame
-protokol v4 dibangun dengan `org.json` mengikuti bentuk yang sama
-dengan `../shared/monclaw-client` (crate Rust itu acuan, bukan
-di-link ke Android — FFI/UniFFI belum ada).
+hubungkan/putuskan/health/kirim (health/kirim aktif sesudah
+hello-ok), log berplafon. WebSocket OkHttp (ping 30 dtk);
+bentuk frame di `GatewayProtocol.kt` (murni org.json, cerminan
+`../shared/monclaw-client`, diuji `app/src/test/.../
+GatewayProtocolTest.kt`). Versi di `gradle/libs.versions.toml`.
+Cleartext `ws://` dibatasi `network_security_config.xml` ke
+emulator/loopback (10.0.2.2/localhost/127.0.0.1); backup dimatikan,
+ikon adaptif placeholder.
 
-Status jujur: **belum pernah dikompilasi**. VM ini tidak punya JDK,
-Android SDK, maupun Gradle; gradle wrapper juga tidak disertakan
-(buat dengan `gradle wrapper` di mesin yang punya Gradle, atau buka
-di Android Studio dan biarkan ia membuatnya). Versi plugin/dependensi
-di berkas Gradle adalah titik awal wajar per akhir 2026, wajib
-dicek ulang saat build pertama.
+Status jujur: **belum pernah dikompilasi**. VM pembuatnya tidak
+punya JDK, Android SDK, maupun Gradle; gradle wrapper juga tidak
+disertakan. Di mesin siap:
 
-Catatan jaringan: emulator mencapai host lewat `10.0.2.2`, jadi URL
-bawaan emulator `ws://10.0.2.2:18789/`; perangkat fisik butuh alamat
-LAN gateway + token, dan `ws://` plaintext hanya untuk LAN tepercaya
-(produksi: `wss://` di belakang TLS). Token scaffolding ini hanya di
-memori; implementasi penuh wajib EncryptedSharedPreferences/Keystore.
+```sh
+sh ../scripts/build-android.sh  # preflight JDK17+SDK, wrapper, test+APK debug
+```
+
+Catatan jaringan: emulator mencapai host lewat `10.0.2.2` (URL
+bawaan `ws://10.0.2.2:18789/`). Perangkat fisik ke gateway LAN
+butuh entri domain/IP tambahan di network-security-config secara
+sadar, atau `wss://` di belakang TLS (produksi wajib wss).
+Token scaffolding hanya di memori; implementasi penuh wajib
+EncryptedSharedPreferences/Keystore.

@@ -525,6 +525,7 @@ dependencies = [
  "monclaw-core",
  "serde",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -532,6 +533,7 @@ name = "monclaw-gateway"
 version = "0.1.0"
 dependencies = [
  "monclaw-agent",
+ "monclaw-channels",
  "monclaw-core",
  "serde",
  "serde_json",

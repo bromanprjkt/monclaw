@@ -11,7 +11,9 @@ dilisensikan di bawah lisensi MIT. Lihat berkas `LICENSE` untuk detailnya.
 ## Fitur
 
 - **Agen dan tool** — loop agen dengan pemanggilan tool: baca/tulis/cari
-  berkas, eksekusi perintah dengan timeout, pencarian web, browser
+  berkas, eksekusi perintah dengan timeout, `web_search` native
+  (DuckDuckGo tanpa kunci; Brave/Exa/Tavily/Firecrawl/SearXNG bila
+  kunci/env-nya terisi), `github_search`/`github_read`, browser
   headless berbasis CDP, serta pembuatan gambar, suara, video, dan musik,
   dan transkripsi audio.
 - **Penyedia model** — OpenAI dan API kompatibel OpenAI (termasuk
@@ -27,9 +29,19 @@ dilisensikan di bawah lisensi MIT. Lihat berkas `LICENSE` untuk detailnya.
   gateway v4 (624 metode teriklankan), termasuk sesi, cron, pairing
   perangkat, persetujuan eksekusi, dan node. Gateway juga menyajikan
   Control UI.
+- **Persona dan workspace** — `monclaw setup` membuat berkas
+  bootstrap ala OpenClaw (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`,
+  `USER.md`, `BOOTSTRAP.md`, `MEMORY.md`, `HEARTBEAT.md`) dan agen
+  menyusun prompt sistem darinya: asisten natural yang menjawab
+  langsung, bukan membuka dengan daftar kemampuan/status. Jawaban
+  markdown dirender per kanal: HTML ter-escape di Telegram, markdown
+  apa adanya di Discord, ANSI di TUI.
 - **Plugin dan skills** — plugin native berbasis manifest JSON, plugin
   JavaScript/TypeScript melalui shim RPC, dan skills berbasis berkas
-  `SKILL.md`.
+  `SKILL.md`. Katalog 198 ekstensi bundled terpetakan cakupan
+  nativenya; `monclaw plugins discover` memindai ekstensi terpasang
+  (termasuk tata letak bundel `extensions/*`) beserta diagnostik
+  manifest rusak/ganda.
 - **Memori dan penjadwalan** — memori persisten dengan pencarian, cron
   dengan ekspresi lima bidang, heartbeat, antrean pekerjaan persisten,
   dan subagen.
@@ -124,11 +136,22 @@ monclaw gateway
 Lokasi berkas Control UI dapat diatur melalui `gateway.ui_dir` pada
 konfigurasi atau variabel lingkungan `MONCLAW_UI_DIR`.
 
-Menjalankan daemon (gateway, cron, heartbeat, dan kanal yang
-terkonfigurasi):
+Kanal yang tokennya terisi (Telegram/Discord/WhatsApp) menyala
+otomatis bersama gateway — tidak perlu daemon kanal manual terpisah
+(`monclaw gateway --no-channels` untuk mematikannya).
+
+Agar MonClaw selalu jalan termasuk setelah reboot, pasang sebagai
+service sistem (systemd user di Linux, launchd di macOS, Task
+Scheduler di Windows; fallback pidfile bila manajer service tidak
+tersedia). Wizard `monclaw setup` menawarkan ini di akhir
+(non-interaktif: `--autostart`):
 
 ```sh
-monclaw daemon
+monclaw daemon install   # tulis + daftarkan service
+monclaw daemon start     # mulai sekarang juga
+monclaw daemon status    # service + fallback pidfile
+monclaw daemon stop
+monclaw daemon           # foreground: gateway, cron, heartbeat, kanal
 ```
 
 Memperbarui ke rilis terbaru:
@@ -146,8 +169,14 @@ monclaw update           # unduh, verifikasi checksum, pasang
 | `monclaw update [--check]` | Memperbarui dari GitHub Releases |
 | `monclaw tui` / `chat` | TUI chat interaktif (panel sesi, gelembung pesan, spinner, perintah `/help`) |
 | `monclaw agent [--stream] <pesan>` | Menjalankan agen satu kali |
-| `monclaw gateway` | Menjalankan gateway HTTP/WebSocket |
-| `monclaw daemon` | Menjalankan gateway, cron, heartbeat, dan kanal |
+| `monclaw gateway [--no-channels]` | Gateway HTTP/WebSocket + kanal auto-start |
+| `monclaw daemon [install\|start\|stop\|status\|uninstall\|logs]` | Service auto-start / daemon foreground |
+| `monclaw plugins\|skills install\|update\|list\|remove` | Plugin/skill dari path lokal, git, atau `npm:<paket>` |
+| `monclaw plugins discover [path...] [--json]` | Pindai ekstensi + diagnostik manifest (bawaan: direktori plugin state) |
+| `monclaw agents add\|bind\|team` | Multi-agent: tambah agen, ikat kanal, tim |
+| `monclaw nodes\|devices\|pair\|qr` | Node, perangkat, pairing, setup code QR |
+| `monclaw acp\|infer\|capability` | ACP stdio, inferensi satu kali, kapabilitas |
+| `monclaw templates\|database\|storage\|hooks\|secrets\|audit\|triage` | Utilitas state & diagnostik |
 | `monclaw status` / `monclaw doctor` | Memeriksa keadaan dan konfigurasi |
 | `monclaw config show\|init` | Menampilkan atau membuat konfigurasi |
 | `monclaw models` | Menampilkan penyedia dan model yang tersedia |
@@ -172,7 +201,7 @@ crates/
   agent/       loop agen, subagen, integrasi plugin/skills
   gateway/     HTTP, SSE, WebSocket, protokol gateway, Control UI
   channels/    implementasi kanal pesan dan daemon kanal
-  extensions/  plugin, skills, cron
+  extensions/  plugin, skills, cron, katalog/bundel ekstensi, pencarian web & GitHub native
   cli/         binary monclaw
 apps/          klien pendamping desktop dan seluler
 docs/          dokumentasi tambahan

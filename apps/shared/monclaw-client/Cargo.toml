@@ -9,5 +9,19 @@ description = "Klien bersama protokol gateway MonClaw v4 untuk app desktop/mobil
 # tidak diubah). Tauri/Android/iOS mengimpor crate ini lewat path.
 [workspace]
 
+[features]
+default = []
+# Transport WebSocket nyata (ws:// saja, TANPA TLS): untuk probe desktop/
+# CLI dan tes integrasi lokal. wss:// butuh fitur TLS tungstenite
+# (native-tls/rustls) yang sengaja belum dipilih di scaffolding ini;
+# app mobile memakai WebSocket native platformnya masing-masing.
+ws = ["dep:tungstenite"]
+
 [dependencies]
 serde_json = "1"
+tungstenite = { version = "0.24", optional = true, default-features = false, features = ["handshake"] }
+
+[[example]]
+name = "probe"
+path = "examples/probe.rs"
+required-features = ["ws"]

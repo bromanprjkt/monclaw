@@ -8,3 +8,4 @@ serde.workspace = true
 serde_json.workspace = true
 monclaw-core.workspace = true
 monclaw-agent.workspace = true
+monclaw-channels.workspace = true

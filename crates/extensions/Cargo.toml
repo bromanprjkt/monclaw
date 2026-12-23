@@ -7,3 +7,4 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 monclaw-core.workspace = true
+ureq = { version = "2", features = ["json", "native-tls"] }

@@ -24,13 +24,16 @@
 <input id="token" type="password" autocomplete="off">
 <div>
   <button id="connect" type="button">Hubungkan</button>
+  <button id="disconnect" type="button" disabled>Putuskan</button>
   <button id="health" type="button" disabled>Cek health</button>
+  <span id="status" role="status">terputus</span>
 </div>
 <label for="message">Pesan ke agen (sesi utama)</label>
 <textarea id="message" rows="3"></textarea>
 <div><button id="send" type="button" disabled>Kirim chat.send</button></div>
 <h2>Log</h2>
 <div id="log" aria-live="polite"></div>
+<script src="protocol.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

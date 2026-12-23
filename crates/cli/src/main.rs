@@ -11,6 +11,8 @@ mod tui;
 mod ui;
 mod update;
 mod extra;
+mod lanjut;
+mod lanjut2;
 
 const BANTUAN: &str = "\
 MonClaw — agen AI pribadi (versi Rust)
@@ -21,8 +23,10 @@ Perintah:
   setup | onboard | --setup           Wizard penyiapan (provider, API key, workspace, gateway, kanal)
   agent [--session <id>] <pesan...>   Kirim pesan ke agen (tanpa pesan: TUI chat)
   tui | chat                          TUI chat interaktif (panel, spinner, /help)
-  gateway                             Jalankan gateway HTTP
-  daemon                              Gateway + cron/heartbeat + balas-otomatis kanal (env token)
+  daemon [run]                        Gateway + cron/heartbeat + kanal (foreground)
+  daemon install|start|stop|restart|status|uninstall|logs
+                                      Service auto-start systemd/launchd/Task Scheduler (fallback pidfile)
+  gateway [--no-channels]             Gateway; kanal terkonfigurasi menyala otomatis bersamanya
   status                              Tampilkan status & konfigurasi ringkas
   doctor                              Periksa kesehatan instalasi
   config show|init|get|set|unset|validate|file  Konfigurasi
@@ -40,8 +44,27 @@ Perintah:
   memory list                         Daftar memori
   tools                               Daftar tool agen
   channels list|test|send|daemon      Kanal telegram/discord/whatsapp/slack/signal/matrix/irc/webhook
-  plugins                             Daftar plugin terpasang
-  skills                              Daftar skill terpasang
+  plugins list|discover|install|update|remove|enable|disable|info
+                                      Plugin dari path lokal/git/npm:<pkg> (tanpa menjalankan skrip paket);
+                                      discover [path...] memindai ekstensi + diagnostik manifest
+  skills list|install|update|remove|enable|disable|info
+                                      Skill (SKILL.md) dari path lokal/git/npm:<pkg>
+  agents list|add|show|remove|bind|bindings|unbind|team ...
+                                      Multi-agent: tambah agen, ikat ke kanal, tim agen
+  nodes list|describe|rename|remove|invoke|pending
+  devices list|pending|approve|reject|remove|rename
+  pair list|approve|reject|code|setup Pairing perangkat/node
+  qr [--url ws://...] [--access node] Setup code + QR pairing (10 menit)
+  acp [info]                          Server Agent Client Protocol (JSON-RPC stdio)
+  infer [--model m] [--json] <prompt> Inferensi satu kali
+  capability list|show|check          Kapabilitas model/tool/kanal/gateway
+  templates list|show|render          Template AGENTS/SOUL/SKILL/plugin/heartbeat
+  database status|tables|check|backup SQLite state
+  storage status|prune                Ukuran state & bersih log/cache lama
+  hooks list|add|remove|enable|disable|run|test
+  secrets list|set|unset|check        Secret .env (nilai tidak pernah dicetak)
+  audit list|verify|log               Audit hash-chain
+  triage [--json] [--out berkas]      Laporan diagnostik teredaksi
   cron list|add|remove|run-due        Tugas terjadwal (ekspresi cron UTC)
   mcp list|tools <server>             Server MCP di config
   migrate [berkas.db lama]            Migrasi state JSON/SQLite lama ke SQLite
@@ -88,7 +111,7 @@ fn jalankan(args_awal: &[String]) -> Hasil<()> {
         "dashboard" => extra::dashboard_cmd(),
         "health" => extra::health_cmd(),
         "sessions" => extra::sessions_cmd(sisa),
-        "agents" => extra::agents_cmd(sisa),
+        "agents" => lanjut::agents_lanjut_cmd(sisa),
         "backup" => extra::backup_cmd(sisa),
         "reset" => extra::reset_cmd(sisa),
         "message" => extra::message_cmd(sisa),
@@ -104,21 +127,48 @@ fn jalankan(args_awal: &[String]) -> Hasil<()> {
         "profile" => profile_cmd(sisa),
         "memory" => memory_cmd(sisa),
         "tools" => {
-            for (nama, deskripsi, _) in monclaw_tools::RegistriTool::bawaan().definisi_mentah() {
-                println!("{nama:<10} {deskripsi}");
+            // Registri yang sama dengan agen (inti + ekstensi native),
+            // bukan hanya crate tools.
+            for (nama, deskripsi, _) in monclaw_agent::registri_tool_bawaan().definisi_mentah() {
+                println!("{nama:<16} {deskripsi}");
             }
             Ok(())
         }
-        "daemon" => daemon_cmd(),
+        "daemon" => match lanjut::daemon_service_cmd(sisa) {
+            Some(hasil) => hasil,
+            None => daemon_cmd(sisa),
+        },
         "gateway" => match sisa.first().map(|s| s.as_str()) {
             Some("status") | Some("health") | Some("probe") => extra::health_cmd(),
-            _ => { let config = Config::muat()?;
-                   Gateway::baru(config, direktori_state()?).jalankan() }
+            Some("install") | Some("start") | Some("stop") | Some("restart")
+                | Some("uninstall") | Some("logs") =>
+                lanjut::daemon_service_cmd(sisa).unwrap_or(Ok(())),
+            _ => {
+                if sisa.iter().any(|a| a == "--no-channels") {
+                    std::env::set_var("MONCLAW_GATEWAY_CHANNELS", "0");
+                }
+                let config = Config::muat()?;
+                Gateway::baru(config, direktori_state()?).jalankan()
+            }
         },
+        "nodes" | "node" => lanjut::nodes_cmd(sisa),
+        "devices" | "device" => lanjut::devices_cmd(sisa),
+        "pair" | "pairing" => lanjut::pair_cmd(sisa),
+        "qr" => lanjut::qr_cmd(sisa),
+        "acp" => lanjut2::acp_cmd(sisa),
+        "infer" => lanjut2::infer_cmd(sisa),
+        "capability" | "capabilities" => lanjut2::capability_cmd(sisa),
+        "templates" | "template" => lanjut2::templates_cmd(sisa),
+        "database" | "db" => lanjut2::database_cmd(sisa),
+        "storage" => lanjut2::storage_cmd(sisa),
+        "hooks" | "hook" => lanjut2::hooks_cmd(sisa),
+        "secrets" | "secret" => lanjut2::secrets_cmd(sisa),
+        "audit" => lanjut2::audit_cmd(sisa),
+        "triage" => lanjut2::triage_cmd(sisa),
         "agent" => agent_cmd(sisa),
         "channels" => channels_cmd(sisa),
-        "plugins" => plugins_cmd(sisa),
-        "skills" => skills_cmd(sisa),
+        "plugins" | "plugin" => lanjut::paket_cmd(true, sisa),
+        "skills" | "skill" => lanjut::paket_cmd(false, sisa),
         "cron" | "automations" => cron_cmd(sisa),
         "mcp" => mcp_cmd(sisa),
         "migrate" => migrate_cmd(sisa),
@@ -405,7 +455,7 @@ fn channels_cmd(args: &[String]) -> Hasil<()> {
                 };
                 println!("{nama:<16} {status}");
             }
-            println!("\nBot hanya membalas selama `monclaw daemon` (atau `monclaw channels daemon <kanal>`) tetap jalan.");
+            println!("\nBot membalas selama gateway/daemon jalan — kanal menyala otomatis bersama gateway. Agar selalu jalan: `monclaw daemon install && monclaw daemon start`.");
             Ok(())
         }
         Some("test") => {
@@ -416,7 +466,7 @@ fn channels_cmd(args: &[String]) -> Hasil<()> {
             match kanal.uji() {
                 Ok(identitas) => {
                     println!("✔ {nama} OK — {identitas}");
-                    println!("Bot hanya membalas selama daemon jalan: `monclaw daemon` atau `monclaw channels daemon {nama}` (biarkan terminal itu terbuka).");
+                    println!("Bot membalas selama gateway/daemon jalan (kanal auto-start bersama gateway); untuk selalu jalan: `monclaw daemon install && monclaw daemon start`.");
                     if nama == "telegram" {
                         println!("Buka bot di Telegram dan kirim /start dulu sebelum chat.");
                     }
@@ -449,36 +499,6 @@ fn channels_cmd(args: &[String]) -> Hasil<()> {
         }
         Some(lain) => Err(format!("Sub-perintah channels tidak dikenal: {lain} (list|test|send|daemon)")),
     }
-}
-
-fn dirs_ext(state: &std::path::Path, nama: &str) -> Vec<std::path::PathBuf> {
-    vec![state.join(nama), state.join("workspace").join(nama)]
-}
-
-fn plugins_cmd(_args: &[String]) -> Hasil<()> {
-    let state = direktori_state()?;
-    let plugins = monclaw_extensions::muat_plugin(&dirs_ext(&state, "plugins"));
-    if plugins.is_empty() {
-        println!("Tidak ada plugin. Taruh <state>/plugins/<nama>/monclaw.plugin.json");
-    }
-    for p in &plugins {
-        println!("{} {} — {} (tool: {})", p.name, p.version, p.description,
-            p.tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", "));
-    }
-    for p in monclaw_extensions::temukan_plugin_ts(&dirs_ext(&state, "plugins")) {
-        println!("{} {} — {} (plugin TS/JS OpenClaw: {})", p.id, p.version, p.description, p.entry.display());
-    }
-    Ok(())
-}
-
-fn skills_cmd(_args: &[String]) -> Hasil<()> {
-    let state = direktori_state()?;
-    let skills = monclaw_extensions::muat_skill(&dirs_ext(&state, "skills"));
-    if skills.is_empty() {
-        println!("Tidak ada skill. Taruh <state>/skills/<nama>/SKILL.md");
-    }
-    for s in skills { println!("{:<20} {}", s.name, s.description); }
-    Ok(())
 }
 
 fn cron_cmd(args: &[String]) -> Hasil<()> {
@@ -677,7 +697,10 @@ fn kanal_daemon(nama: &str) -> Hasil<()> {
     Ok(())
 }
 
-fn daemon_cmd() -> Hasil<()> {
+fn daemon_cmd(args: &[String]) -> Hasil<()> {
+    if args.iter().any(|a| a == "--no-channels") {
+        std::env::set_var("MONCLAW_GATEWAY_CHANNELS", "0");
+    }
     let config = Config::muat()?;
     let state = direktori_state()?;
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
@@ -701,36 +724,8 @@ fn daemon_cmd() -> Hasil<()> {
     );
     daemon.mulai()?;
     println!("[daemon] cron + heartbeat jalan");
-    // Kanal yang tokennya terisi (bukan sekadar ada tapi kosong/spasi):
-    // thread balas-otomatis masing-masing. Alasan lewati harus jelas.
-    let env_terisi = |nama: &str| {
-        std::env::var(nama).map(|v| !v.trim().is_empty()).unwrap_or(false)
-    };
-    for nama in ["telegram", "discord", "whatsapp"] {
-        let (siap, alasan) = match nama {
-            "telegram" => (env_terisi("TELEGRAM_BOT_TOKEN"),
-                "TELEGRAM_BOT_TOKEN kosong — isi lewat `monclaw setup` (token dari @BotFather)"),
-            "discord" => (env_terisi("DISCORD_BOT_TOKEN"),
-                "DISCORD_BOT_TOKEN kosong — isi lewat `monclaw setup`"),
-            _ => {
-                if !env_terisi("WHATSAPP_VERIFY_TOKEN") {
-                    (false, "WHATSAPP_VERIFY_TOKEN kosong — daemon webhook WhatsApp mewajibkannya; isi lewat `monclaw setup --whatsapp-verify-token <token>` dan samakan di Meta for Developers")
-                } else if !env_terisi("WHATSAPP_TOKEN") || !env_terisi("WHATSAPP_PHONE_NUMBER_ID") {
-                    (false, "WHATSAPP_TOKEN/WHATSAPP_PHONE_NUMBER_ID kosong — balasan WhatsApp tidak bisa dikirim; isi lewat `monclaw setup`")
-                } else {
-                    (true, "")
-                }
-            }
-        };
-        if siap {
-            println!("[daemon] kanal {nama} balas-otomatis dimulai");
-            std::thread::spawn(move || {
-                if let Err(e) = kanal_daemon(nama) { eprintln!("[daemon] kanal {nama} berhenti: {e}"); }
-            });
-        } else {
-            println!("[daemon] kanal {nama} dilewati: {alasan}");
-        }
-    }
-    println!("[daemon] bot hanya membalas selama proses ini jalan (Ctrl+C berhenti). Telegram: kirim /start ke bot dulu.");
+    // Kanal balas-otomatis dinyalakan Gateway::jalankan sendiri
+    // (kanal_auto) — tidak ada lagi daemon kanal manual terpisah.
+    println!("[daemon] gateway + kanal auto-start dimulai (Ctrl+C berhenti).");
     Gateway::baru(config, state).jalankan()
 }

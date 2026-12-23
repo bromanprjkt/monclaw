@@ -1,30 +1,37 @@
 # MonClaw Desktop (Tauri v2, scaffolding)
 
 Satu basis untuk Linux/macOS/Windows. UI polos di `ui/` (tanpa
-framework/build step) membuka WebSocket langsung ke gateway dan
-bicara protokol v4 yang sama dengan Control UI; sisi Rust
-(`src-tauri/`) hanya menyediakan command `gateway_default_url` dan
-`connect_frame_preview` (memakai crate `../shared/monclaw-client`
-untuk membangun frame connect yang benar — token tidak pernah
-dikembalikan ke UI/log).
+framework/build step): `protocol.js` logika murni (diuji
+`node --test ui/test/protocol.test.mjs`), `main.js` DOM +
+WebSocket ke gateway protokol v4, dengan timeout request,
+penolakan pending saat putus, tombol putuskan, dan peringatan
+`ws://` plaintext non-loopback. CSP mengizinkan `ws:`/`wss:` ke
+gateway pilihan pengguna. Sisi Rust (`src-tauri/`) menyediakan
+command `gateway_default_url`, `gateway_normalize_url`, dan
+`connect_frame_preview` dari crate `../shared/monclaw-client`
+(token tidak diterima/dikembalikan command mana pun).
 
-Status jujur: **belum pernah dibangun**. VM ini tidak punya
-webkit2gtk/gtk (Linux), Xcode CLT (macOS), atau MSVC/WebView2
-(Windows), dan ikon bundle belum ada. Yang terverifikasi hanya
-JSON/TOML terurai dan sintaks JS.
+Ikon di `src-tauri/icons/` adalah **placeholder** (tiga cakaran
+oranye, dibuat programatis) agar bundling tidak terhalang berkas
+hilang — ganti logo final dengan `cargo tauri icon <logo.png>`.
+
+Status jujur: **belum pernah dibangun**. Di VM Linux pembuatnya
+crate `tauri` tidak ada di cache offline (`cargo check --offline`
+gagal resolusi) dan tidak ada webkit2gtk/gtk; macOS butuh Xcode
+CLT, Windows MSVC+WebView2. Yang terverifikasi: sintaks + tes
+protokol UI, JSON/TOML terurai, ikon PNG/ICO/ICNS valid.
 
 Untuk membangun di mesin yang siap:
 
 ```sh
-cargo install tauri-cli --version "^2"   # atau npm i -D @tauri-apps/cli
-# sediakan ikon: cargo tauri icon <logo.png>  (mengisi src-tauri/icons/)
+sh ../scripts/build-desktop.sh   # preflight + cargo tauri build
+# atau manual:
+cargo install tauri-cli --version "^2"
 cargo tauri dev     # dari direktori ini
 cargo tauri build
 ```
 
-Prasyarat per OS mengikuti dokumentasi Tauri v2. Gateway harus
-jalan terpisah (`monclaw gateway`, bawaan 127.0.0.1:18789); app ini
-klien, bukan pengganti gateway. Alternatif yang lebih sederhana
-untuk desktop: arahkan webview ke Control UI bawaan gateway
-(`http://127.0.0.1:18789/`) — UI polos di sini hanya bukti jalur
-protokol untuk app native, bukan tandingan Control UI.
+Gateway harus jalan terpisah (`monclaw gateway`, bawaan
+127.0.0.1:18789); app ini klien, bukan pengganti gateway.
+Alternatif lebih sederhana: arahkan webview ke Control UI bawaan
+gateway (`http://127.0.0.1:18789/`).

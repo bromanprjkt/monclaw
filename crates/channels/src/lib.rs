@@ -25,6 +25,7 @@ pub mod daemon;
 pub mod discord;
 pub mod ekstra;
 pub mod feishu;
+pub mod format;
 pub mod google_chat;
 pub mod imessage;
 pub mod irc;

@@ -32,6 +32,8 @@ struct ContentView: View {
                     Button(client.connected ? "Hubungkan ulang" : "Hubungkan") {
                         client.connect(urlString: url, token: token)
                     }
+                    Button("Putuskan") { client.disconnect() }
+                        .disabled(!client.connected)
                     Button("Cek health") { client.health() }
                         .disabled(!client.connected)
                 }
