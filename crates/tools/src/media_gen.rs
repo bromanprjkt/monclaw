@@ -46,6 +46,13 @@ impl PembuatMedia {
         Self::baru(base, kunci)
     }
 
+    /// Ada API key terkonfigurasi (nilai kunci tidak pernah diekspos).
+    pub fn ada_kunci(&self) -> bool { self.api_key.is_some() }
+
+    /// TTS/gambar benar-benar bisa dipanggil: ada kunci, atau base URL
+    /// lokal kompatibel-OpenAI yang memang boleh tanpa kunci.
+    pub fn tersedia(&self) -> bool { self.ada_kunci() || self.lokal() }
+
     pub(crate) fn lokal(&self) -> bool {
         self.base_url.contains("://127.0.0.1") || self.base_url.contains("://localhost")
             || self.base_url.contains("://[::1]")

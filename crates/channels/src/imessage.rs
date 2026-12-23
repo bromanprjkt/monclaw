@@ -152,6 +152,8 @@ pub fn urai_webhook_imessage(v: &Value) -> Hasil<PesanMasuk> {
         pengirim,
         teks,
         id: ambil(&["id", "guid"]).unwrap_or_default(),
+
+        lampiran: Vec::new(),
     })
 }
 

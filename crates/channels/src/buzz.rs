@@ -173,6 +173,8 @@ pub fn urai_event_buzz(event: &Value) -> Hasil<Option<PesanMasuk>> {
         chat_id: tag("h").unwrap_or_default(),
         teks: teks.to_string(),
         id: event.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+
+        lampiran: Vec::new(),
     }))
 }
 

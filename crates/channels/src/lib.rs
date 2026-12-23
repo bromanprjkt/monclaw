@@ -12,7 +12,11 @@
 //! (backlog + WebSocket), Reef (polling) — lihat `daemon.rs`.
 //!
 //! Semua kanal memakai trait [`Kanal`] yang sama: kirim teks ke satu tujuan
-//! dan uji kredensial. Token dibaca dari variabel lingkungan, tidak pernah
+//! dan uji kredensial. Telegram/Discord/WhatsApp juga mendukung media
+//! masuk (`PesanMasuk::lampiran`) + `kirim_media`, reaksi, dan (selain
+//! WhatsApp, yang Cloud API-nya tidak menyediakan) sunting/hapus pesan;
+//! kanal lain mewarisi galat jujur dari trait. Token dibaca dari
+//! variabel lingkungan, tidak pernah
 //! disimpan di config dan tidak pernah dicantumkan di pesan galat.
 //! Fungsi `buat_payload_*` dan `urai_*` di tiap modul bersifat murni
 //! (tanpa jaringan) supaya bisa diuji dengan fixture JSON.
@@ -75,8 +79,47 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-/// Satu pesan teks yang masuk dari kanal mana pun, bentuknya diseragamkan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Satu lampiran media pada pesan masuk. Bentuknya diseragamkan antar
+/// kanal: `id` adalah file_id Telegram / media id WhatsApp / attachment
+/// id Discord (untuk diunduh lewat API kanal asal), `url` terisi bila
+/// kanal memberi tautan langsung (Discord). Semua selain `jenis`
+/// opsional karena tiap kanal menyediakan metadata yang berbeda.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lampiran {
+    /// Jenis media: "photo"/"image", "voice", "audio", "video",
+    /// "document"/"file" (nama mengikuti kanal asal).
+    pub jenis: String,
+    /// Id berkas menurut kanal asal (file_id/media id/attachment id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Tautan unduh langsung bila kanal menyediakannya.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nama_berkas: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    /// Ukuran berkas dalam byte bila diketahui.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ukuran: Option<u64>,
+    /// Caption yang menyertai media ini, bila ada (juga muncul di
+    /// `PesanMasuk::teks` supaya penangan teks tetap melihatnya).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+impl Lampiran {
+    pub fn baru(jenis: impl Into<String>) -> Self {
+        Self {
+            jenis: jenis.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// Satu pesan yang masuk dari kanal mana pun, bentuknya diseragamkan.
+/// Pesan media tanpa caption punya `teks` kosong dan `lampiran` terisi.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PesanMasuk {
     /// Nama kanal asal, mis. "telegram", "line", "googlechat".
     pub kanal: String,
@@ -84,9 +127,14 @@ pub struct PesanMasuk {
     pub pengirim: String,
     /// Tujuan balasan: chat_id Telegram, channel_id Discord, nomor WhatsApp.
     pub chat_id: String,
+    /// Isi teks, atau caption media bila pesan berupa media bercaption.
     pub teks: String,
     /// Id pesan menurut kanal asal.
     pub id: String,
+    /// Lampiran media (kosong untuk pesan teks biasa). `serde(default)`
+    /// supaya JSON lama tanpa field ini tetap bisa dibaca.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lampiran: Vec<Lampiran>,
 }
 
 pub trait Kanal: Send + Sync {
@@ -97,6 +145,48 @@ pub trait Kanal: Send + Sync {
     /// Uji kredensial ke API kanal. Hasilnya deskripsi identitas
     /// bot/nomor (tanpa token), atau galat jujur bila gagal.
     fn uji(&self) -> Hasil<String>;
+
+    /// Kirim berkas media lokal ke `tujuan` dengan caption opsional.
+    /// Hasilnya id pesan terkirim. Bawaan: galat jujur — kanal yang
+    /// mendukung media (Telegram/Discord/WhatsApp) menimpanya.
+    fn kirim_media(
+        &self,
+        _tujuan: &str,
+        _path: &std::path::Path,
+        _caption: Option<&str>,
+    ) -> Hasil<String> {
+        Err(format!(
+            "Kanal {} belum mendukung kirim media; kirim sebagai teks atau pakai kanal telegram/discord/whatsapp.",
+            self.nama()
+        ))
+    }
+
+    /// Beri reaksi emoji ke pesan `id_pesan` di `tujuan`. Emoji kosong
+    /// berarti cabut reaksi sendiri (bila API kanal mendukungnya).
+    /// Bawaan: galat jujur.
+    fn reaksi(&self, _tujuan: &str, _id_pesan: &str, _emoji: &str) -> Hasil<()> {
+        Err(format!(
+            "Kanal {} belum mendukung reaksi emoji.",
+            self.nama()
+        ))
+    }
+
+    /// Sunting teks pesan sendiri `id_pesan` di `tujuan` menjadi
+    /// `teks_baru`. Bawaan: galat jujur.
+    fn sunting(&self, _tujuan: &str, _id_pesan: &str, _teks_baru: &str) -> Hasil<()> {
+        Err(format!(
+            "Kanal {} belum mendukung menyunting pesan terkirim.",
+            self.nama()
+        ))
+    }
+
+    /// Hapus pesan sendiri `id_pesan` di `tujuan`. Bawaan: galat jujur.
+    fn hapus(&self, _tujuan: &str, _id_pesan: &str) -> Hasil<()> {
+        Err(format!(
+            "Kanal {} belum mendukung menghapus pesan terkirim.",
+            self.nama()
+        ))
+    }
 }
 
 /// Penangan pesan masuk untuk daemon balas-otomatis. Kembalikan
@@ -798,6 +888,182 @@ pub(crate) fn tangani_respons(
     }
 }
 
+// ---------- Media bersama (multipart, mime, baca berkas) ----------
+
+/// Klasifikasi berkas untuk memilih metode kirim tiap kanal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JenisMedia {
+    Gambar,
+    /// Pesan suara (ogg/opus) — Telegram sendVoice, WhatsApp audio.
+    Suara,
+    Audio,
+    Video,
+    Dokumen,
+}
+
+/// MIME dari ekstensi nama berkas; tak dikenal = application/octet-stream.
+pub fn mime_dari_nama(nama: &str) -> &'static str {
+    let ekstensi = nama
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != nama)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ekstensi.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "ogg" | "opus" => "audio/ogg",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "amr" => "audio/amr",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "3gp" => "video/3gpp",
+        "pdf" => "application/pdf",
+        "txt" | "md" | "log" => "text/plain",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Klasifikasi dari MIME: ogg/opus dianggap pesan suara, audio lain
+/// audio biasa, sisanya dokumen.
+pub fn jenis_media_dari_mime(mime: &str) -> JenisMedia {
+    let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if mime == "audio/ogg" {
+        JenisMedia::Suara
+    } else if mime.starts_with("image/") {
+        JenisMedia::Gambar
+    } else if mime.starts_with("audio/") {
+        JenisMedia::Audio
+    } else if mime.starts_with("video/") {
+        JenisMedia::Video
+    } else {
+        JenisMedia::Dokumen
+    }
+}
+
+pub fn jenis_media_dari_path(path: &std::path::Path) -> JenisMedia {
+    let nama = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    jenis_media_dari_mime(mime_dari_nama(nama))
+}
+
+/// Baca berkas media lokal: (nama berkas, isi, mime). Galat jujur
+/// untuk path tidak ada/bukan berkas/kosong — sebelum jaringan disentuh.
+pub fn baca_berkas_media(
+    layanan: &str,
+    path: &std::path::Path,
+) -> Hasil<(String, Vec<u8>, &'static str)> {
+    let nama = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("Path media untuk {layanan} tidak punya nama berkas: {}", path.display()))?
+        .to_string();
+    let isi = std::fs::read(path).map_err(|e| {
+        format!("Gagal membaca berkas media {} untuk {layanan}: {e}", path.display())
+    })?;
+    if isi.is_empty() {
+        return Err(format!(
+            "Berkas media {} untuk {layanan} kosong (0 byte), tidak ada yang dikirim.",
+            path.display()
+        ));
+    }
+    let mime = mime_dari_nama(&nama);
+    Ok((nama, isi, mime))
+}
+
+/// Boundary multipart acak (tidak ditebak dari isi berkas).
+pub(crate) fn boundary_multipart() -> String {
+    let acak: String = acak_bytes(12).iter().map(|b| format!("{b:02x}")).collect();
+    format!("----monclaw-{acak}")
+}
+
+/// Nama field/filename aman untuk header multipart: kutip dan CRLF
+/// dibuang supaya tidak bisa menyuntik part/header lain.
+fn aman_header_multipart(nilai: &str) -> String {
+    nilai
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\r' | '\n'))
+        .collect()
+}
+
+/// Bangun badan multipart/form-data (murni, untuk diuji): field teks
+/// berurutan lalu satu part berkas. Kembalikan (content_type, badan).
+pub fn buat_multipart(
+    boundary: &str,
+    field_teks: &[(&str, &str)],
+    field_berkas: &str,
+    nama_berkas: &str,
+    mime: &str,
+    isi_berkas: &[u8],
+) -> (String, Vec<u8>) {
+    let mut badan = Vec::new();
+    for (nama, nilai) in field_teks {
+        badan.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
+                aman_header_multipart(nama),
+                nilai
+            )
+            .as_bytes(),
+        );
+    }
+    badan.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+            aman_header_multipart(field_berkas),
+            aman_header_multipart(nama_berkas),
+            aman_header_multipart(mime)
+        )
+        .as_bytes(),
+    );
+    badan.extend_from_slice(isi_berkas);
+    badan.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (
+        format!("multipart/form-data; boundary={boundary}"),
+        badan,
+    )
+}
+
+/// Seperti [`tangani_respons`] untuk endpoint sukses tanpa badan JSON
+/// (204 Discord react/delete, hasil `true` Telegram ditangani pemanggil).
+pub(crate) fn tangani_respons_kosong(
+    layanan: &str,
+    hasil: Result<ureq::Response, ureq::Error>,
+    rahasia: Option<&str>,
+) -> Hasil<()> {
+    match hasil {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(kode, resp)) => Err(galat_status(
+            layanan,
+            kode,
+            &resp.into_string().unwrap_or_default(),
+            rahasia,
+        )),
+        Err(lain) => Err(format!(
+            "{layanan} gagal dihubungi: {}",
+            samarkan(&lain.to_string(), rahasia)
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -882,6 +1148,62 @@ mod tests {
     }
 
     #[test]
+    fn bawaan_media_reaksi_sunting_hapus_galat_jujur() {
+        let k: Box<dyn Kanal> = Box::new(KanalPalsu);
+        let e = k
+            .kirim_media("1", std::path::Path::new("x.png"), Some("cap"))
+            .unwrap_err();
+        assert!(e.contains("palsu") && e.contains("belum mendukung kirim media"), "{e}");
+        assert!(k.reaksi("1", "2", "👍").unwrap_err().contains("reaksi"));
+        assert!(k.sunting("1", "2", "baru").unwrap_err().contains("menyunting"));
+        assert!(k.hapus("1", "2").unwrap_err().contains("menghapus"));
+    }
+
+    #[test]
+    fn lampiran_serde_default_dan_multipart_murni() {
+        // JSON lama tanpa lampiran tetap terbaca; kosong tidak ditulis.
+        let lama: PesanMasuk = serde_json::from_str(
+            r#"{"kanal":"telegram","pengirim":"e","chat_id":"1","teks":"halo","id":"2"}"#,
+        )
+        .unwrap();
+        assert!(lama.lampiran.is_empty());
+        assert!(!serde_json::to_string(&lama).unwrap().contains("lampiran"));
+        let mut media = lama.clone();
+        media.lampiran.push(Lampiran {
+            jenis: "photo".into(),
+            id: Some("file-1".into()),
+            caption: Some("cap".into()),
+            ..Default::default()
+        });
+        let pulang: PesanMasuk =
+            serde_json::from_str(&serde_json::to_string(&media).unwrap()).unwrap();
+        assert_eq!(pulang, media);
+
+        assert_eq!(mime_dari_nama("Foto.JPG"), "image/jpeg");
+        assert_eq!(mime_dari_nama("suara.opus"), "audio/ogg");
+        assert_eq!(mime_dari_nama("aneh.xyz"), "application/octet-stream");
+        assert_eq!(jenis_media_dari_mime("audio/ogg; codecs=opus"), JenisMedia::Suara);
+        assert_eq!(jenis_media_dari_mime("video/mp4"), JenisMedia::Video);
+        assert_eq!(jenis_media_dari_mime("application/pdf"), JenisMedia::Dokumen);
+
+        let (ct, badan) = buat_multipart(
+            "BATAS",
+            &[("chat_id", "99"), ("caption", "halo")],
+            "photo",
+            "a\"b\r\n.png",
+            "image/png",
+            b"PNGDATA",
+        );
+        assert_eq!(ct, "multipart/form-data; boundary=BATAS");
+        let teks = String::from_utf8(badan).unwrap();
+        assert!(teks.contains("name=\"chat_id\"\r\n\r\n99\r\n"), "{teks}");
+        assert!(teks.contains("name=\"caption\"\r\n\r\nhalo\r\n"), "{teks}");
+        // Kutip/CRLF di nama berkas dibuang: tidak bisa menyuntik header.
+        assert!(teks.contains("filename=\"ab.png\""), "{teks}");
+        assert!(teks.contains("Content-Type: image/png\r\n\r\nPNGDATA\r\n--BATAS--\r\n"), "{teks}");
+    }
+
+    #[test]
     fn kanal_tidak_dikenal_ditolak_tanpa_env() {
         let e = kanal_dari_env("kanal-asing").err().unwrap();
         assert!(e.contains("tidak dikenal"), "{e}");
@@ -949,6 +1271,8 @@ mod tests {
             chat_id: "1".into(),
             teks: "halo".into(),
             id: "1".into(),
+
+            lampiran: Vec::new(),
         };
         assert_eq!(
             penangan.tangani(&pesan).unwrap(),

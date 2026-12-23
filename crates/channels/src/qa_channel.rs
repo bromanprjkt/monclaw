@@ -148,6 +148,8 @@ pub fn urai_poll_qa(v: &Value) -> (Vec<PesanMasuk>, u64) {
                     .unwrap_or_default(),
                 teks: teks.to_string(),
                 id: message.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+                lampiran: Vec::new(),
             });
         }
     }

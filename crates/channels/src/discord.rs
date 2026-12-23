@@ -4,8 +4,9 @@
 //! untuk isi pesan di server; tanpa itu `content` bisa kosong.
 
 use crate::{
-    agen, env_opsional, env_wajib, id_ke_string, pastikan_id_numerik, pastikan_teks,
-    pastikan_token, tangani_respons, Kanal, PesanMasuk,
+    agen, baca_berkas_media, boundary_multipart, buat_multipart, env_opsional, env_wajib,
+    id_ke_string, pastikan_id_numerik, pastikan_teks, pastikan_token, persen_encode,
+    tangani_respons, tangani_respons_kosong, Kanal, Lampiran, PesanMasuk,
 };
 use monclaw_core::Hasil;
 use serde_json::{json, Value};
@@ -57,6 +58,8 @@ impl Discord {
         let req = match metode {
             "POST" => agen(&url).post(&url),
             "PUT" => agen(&url).put(&url),
+            "PATCH" => agen(&url).patch(&url),
+            "DELETE" => agen(&url).delete(&url),
             _ => agen(&url).get(&url),
         };
         req.set("Authorization", &format!("Bot {}", self.token))
@@ -195,6 +198,79 @@ impl Kanal for Discord {
         let v = tangani_respons(LAYANAN, req.call(), Some(&self.token))?;
         urai_pengguna_discord(&v)
     }
+
+    /// Kirim berkas lokal sebagai attachment (multipart `files[0]` +
+    /// `payload_json` berisi content=caption). Batas ukuran Discord
+    /// bergantung boost server (bawaan 25 MB); penolakan diteruskan.
+    fn kirim_media(
+        &self,
+        tujuan: &str,
+        path: &std::path::Path,
+        caption: Option<&str>,
+    ) -> Hasil<String> {
+        let channel_id = pastikan_id_numerik(LAYANAN, "Channel id", tujuan)?;
+        let (nama, isi, mime) = baca_berkas_media(LAYANAN, path)?;
+        let (content_type, badan) =
+            buat_multipart_media_discord(caption, &nama, mime, &isi, &boundary_multipart())?;
+        let req = self
+            .permintaan("POST", &format!("/channels/{channel_id}/messages"))
+            .set("Content-Type", &content_type);
+        let v = tangani_respons(LAYANAN, req.send_bytes(&badan), Some(&self.token))?;
+        urai_kirim_discord(&v)
+    }
+
+    /// PUT reaksi emoji bot; emoji kosong = DELETE reaksi bot sendiri.
+    fn reaksi(&self, tujuan: &str, id_pesan: &str, emoji: &str) -> Hasil<()> {
+        if emoji.trim().is_empty() {
+            // Tanpa emoji tidak tahu reaksi mana yang dicabut; Discord
+            // menghapus per-emoji, jadi ini galat jujur, bukan diam.
+            return Err(
+                "Emoji reaksi Discord kosong; sebutkan emoji yang mau dicabut/diberi.".into(),
+            );
+        }
+        let jalur = jalur_reaksi_discord(tujuan, id_pesan, emoji)?;
+        let req = self.permintaan("PUT", &jalur);
+        tangani_respons_kosong(LAYANAN, req.call(), Some(&self.token))
+    }
+
+    /// PATCH isi pesan sendiri.
+    fn sunting(&self, tujuan: &str, id_pesan: &str, teks_baru: &str) -> Hasil<()> {
+        let channel_id = pastikan_id_numerik(LAYANAN, "Channel id", tujuan)?;
+        let message_id = pastikan_id_numerik(LAYANAN, "Message id", id_pesan)?;
+        let payload = buat_payload_sunting_discord(teks_baru)?;
+        let req = self.permintaan(
+            "PATCH",
+            &format!("/channels/{channel_id}/messages/{message_id}"),
+        );
+        let v = tangani_respons(LAYANAN, req.send_json(payload), Some(&self.token))?;
+        periksa_galat_discord(&v)
+    }
+
+    /// DELETE pesan (sendiri, atau pesan orang lain bila bot punya
+    /// izin Manage Messages; penolakan diteruskan jujur).
+    fn hapus(&self, tujuan: &str, id_pesan: &str) -> Hasil<()> {
+        let channel_id = pastikan_id_numerik(LAYANAN, "Channel id", tujuan)?;
+        let message_id = pastikan_id_numerik(LAYANAN, "Message id", id_pesan)?;
+        let req = self.permintaan(
+            "DELETE",
+            &format!("/channels/{channel_id}/messages/{message_id}"),
+        );
+        tangani_respons_kosong(LAYANAN, req.call(), Some(&self.token))
+    }
+}
+
+impl Discord {
+    /// Cabut reaksi emoji bot sendiri dari satu pesan (DELETE
+    /// .../reactions/{emoji}/@me). Terpisah dari `reaksi` trait
+    /// karena Discord mencabut per-emoji, bukan semua sekaligus.
+    pub fn cabut_reaksi(&self, tujuan: &str, id_pesan: &str, emoji: &str) -> Hasil<()> {
+        if emoji.trim().is_empty() {
+            return Err("Emoji reaksi Discord kosong; sebutkan emoji yang mau dicabut.".into());
+        }
+        let jalur = jalur_reaksi_discord(tujuan, id_pesan, emoji)?;
+        let req = self.permintaan("DELETE", &jalur);
+        tangani_respons_kosong(LAYANAN, req.call(), Some(&self.token))
+    }
 }
 
 // ---------- Fungsi murni (tanpa jaringan) ----------
@@ -204,6 +280,100 @@ impl Kanal for Discord {
 pub fn buat_payload_kirim_discord(teks: &str) -> Hasil<Value> {
     pastikan_teks(LAYANAN, teks, BATAS_TEKS)?;
     Ok(json!({ "content": crate::format::markdown_discord(teks) }))
+}
+
+/// Badan multipart kirim berkas Discord (murni): `payload_json`
+/// (content=caption + deklarasi attachment id 0) dan `files[0]`.
+/// Caption maks 2000 karakter seperti pesan teks Discord.
+pub fn buat_multipart_media_discord(
+    caption: Option<&str>,
+    nama_berkas: &str,
+    mime: &str,
+    isi: &[u8],
+    boundary: &str,
+) -> Hasil<(String, Vec<u8>)> {
+    if let Some(c) = caption {
+        if c.chars().count() > BATAS_TEKS {
+            return Err(format!(
+                "Caption media Discord terlalu panjang: {} karakter, batasnya {BATAS_TEKS}.",
+                c.chars().count()
+            ));
+        }
+    }
+    let mut payload = json!({
+        "attachments": [{ "id": 0, "filename": nama_berkas }],
+    });
+    if let Some(c) = caption.filter(|c| !c.is_empty()) {
+        payload["content"] = json!(c);
+    }
+    let payload_json = payload.to_string();
+    Ok(buat_multipart(
+        boundary,
+        &[("payload_json", &payload_json)],
+        "files[0]",
+        nama_berkas,
+        mime,
+        isi,
+    ))
+}
+
+/// Jalur reaksi Discord: emoji di-persen-encode sebagai satu segmen
+/// (emoji kustom memakai bentuk "nama:id").
+pub fn jalur_reaksi_discord(channel_id: &str, message_id: &str, emoji: &str) -> Hasil<String> {
+    let channel_id = pastikan_id_numerik(LAYANAN, "Channel id", channel_id)?;
+    let message_id = pastikan_id_numerik(LAYANAN, "Message id", message_id)?;
+    let emoji = emoji.trim();
+    if emoji.is_empty() {
+        return Err("Emoji reaksi Discord kosong.".into());
+    }
+    Ok(format!(
+        "/channels/{channel_id}/messages/{message_id}/reactions/{}/@me",
+        persen_encode(emoji)
+    ))
+}
+
+/// Payload PATCH sunting pesan Discord (markdown passthrough).
+pub fn buat_payload_sunting_discord(teks_baru: &str) -> Hasil<Value> {
+    buat_payload_kirim_discord(teks_baru)
+}
+
+/// Lampiran dari field `attachments` pesan Discord: id, url unduh,
+/// filename, content_type, size, description sebagai caption.
+pub fn lampiran_discord(pesan: &Value) -> Vec<Lampiran> {
+    let Some(daftar) = pesan.get("attachments").and_then(|a| a.as_array()) else {
+        return Vec::new();
+    };
+    daftar
+        .iter()
+        .map(|a| {
+            let mime = a
+                .get("content_type")
+                .and_then(|x| x.as_str())
+                .map(|m| m.to_string());
+            let jenis = match mime.as_deref() {
+                Some(m) if m.starts_with("image/") => "image",
+                Some(m) if m.starts_with("audio/") => "audio",
+                Some(m) if m.starts_with("video/") => "video",
+                _ => "file",
+            };
+            Lampiran {
+                jenis: jenis.to_string(),
+                id: a.get("id").and_then(id_ke_string),
+                url: a.get("url").and_then(|x| x.as_str()).map(|u| u.to_string()),
+                nama_berkas: a
+                    .get("filename")
+                    .and_then(|x| x.as_str())
+                    .map(|n| n.to_string()),
+                mime,
+                ukuran: a.get("size").and_then(|x| x.as_u64()),
+                caption: a
+                    .get("description")
+                    .and_then(|x| x.as_str())
+                    .filter(|d| !d.is_empty())
+                    .map(|d| d.to_string()),
+            }
+        })
+        .collect()
 }
 
 /// Galat Discord berbentuk {message, code}; objek pengguna/pesan normal
@@ -247,7 +417,7 @@ pub fn urai_kirim_discord(v: &Value) -> Hasil<String> {
 /// Urai daftar pesan GET /channels/{id}/messages. Discord mengembalikan
 /// yang terbaru dulu; hasilnya dibalik jadi urut lama ke baru.
 /// Pesan bot (termasuk bot sendiri, supaya tidak saling membalas)
-/// dan pesan tanpa teks dilewati.
+/// dilewati; pesan attachment tanpa teks tetap masuk (`lampiran`).
 pub fn urai_pesan_discord(v: &Value) -> Hasil<Vec<PesanMasuk>> {
     periksa_galat_discord(v)?;
     let daftar = v
@@ -263,10 +433,14 @@ pub fn urai_pesan_discord(v: &Value) -> Hasil<Vec<PesanMasuk>> {
         {
             continue;
         }
-        let teks = match pesan.get("content").and_then(|x| x.as_str()) {
-            Some(t) if !t.is_empty() => t,
-            _ => continue,
-        };
+        let lampiran = lampiran_discord(pesan);
+        let teks = pesan
+            .get("content")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if teks.is_empty() && lampiran.is_empty() {
+            continue;
+        }
         let channel_id = match pesan.get("channel_id").and_then(id_ke_string) {
             Some(id) => id,
             None => continue,
@@ -286,6 +460,7 @@ pub fn urai_pesan_discord(v: &Value) -> Hasil<Vec<PesanMasuk>> {
             chat_id: channel_id,
             teks: teks.to_string(),
             id: pesan.get("id").and_then(id_ke_string).unwrap_or_default(),
+            lampiran,
         });
     }
     Ok(hasil)
@@ -380,7 +555,7 @@ pub fn interval_heartbeat_hello(d: &Value) -> Hasil<u64> {
 }
 
 /// Urai dispatch MESSAGE_CREATE menjadi PesanMasuk. None untuk pesan bot
-/// (termasuk bot sendiri) dan pesan tanpa teks.
+/// (termasuk bot sendiri) dan pesan tanpa teks maupun attachment.
 pub fn urai_pesan_gateway(d: &Value) -> Option<PesanMasuk> {
     if d.get("author")
         .and_then(|a| a.get("bot"))
@@ -389,8 +564,9 @@ pub fn urai_pesan_gateway(d: &Value) -> Option<PesanMasuk> {
     {
         return None;
     }
-    let teks = d.get("content").and_then(|x| x.as_str())?;
-    if teks.is_empty() {
+    let lampiran = lampiran_discord(d);
+    let teks = d.get("content").and_then(|x| x.as_str()).unwrap_or("");
+    if teks.is_empty() && lampiran.is_empty() {
         return None;
     }
     let channel_id = d.get("channel_id").and_then(id_ke_string)?;
@@ -409,6 +585,7 @@ pub fn urai_pesan_gateway(d: &Value) -> Option<PesanMasuk> {
         chat_id: channel_id,
         teks: teks.to_string(),
         id: d.get("id").and_then(id_ke_string).unwrap_or_default(),
+        lampiran,
     })
 }
 
@@ -501,6 +678,8 @@ pub fn urai_interaksi_gateway(d: &Value) -> Option<InteraksiDiscord> {
             chat_id: channel_id,
             teks,
             id: d.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+            lampiran: Vec::new(),
         },
     })
 }
@@ -1018,6 +1197,110 @@ mod tests {
         let bot = json!({"id": "11", "channel_id": "333", "content": "halo",
                          "author": {"id": "8", "username": "bot", "bot": true}});
         assert!(urai_pesan_gateway(&bot).is_none());
+    }
+
+    #[test]
+    fn urai_attachment_masuk_rest_dan_gateway() {
+        let lampiran_json = json!([{
+            "id": "900", "filename": "foto.png", "size": 4321,
+            "url": "https://cdn.discordapp.com/attachments/333/900/foto.png",
+            "content_type": "image/png", "description": "foto kucing"
+        }, {
+            "id": "901", "filename": "laporan.pdf", "size": 999,
+            "url": "https://cdn.discordapp.com/attachments/333/901/laporan.pdf",
+            "content_type": "application/pdf"
+        }]);
+        // REST: attachment tanpa teks tetap masuk.
+        let v = json!([
+            {"id": "5", "channel_id": "333", "content": "",
+             "author": {"id": "9", "username": "emman"},
+             "attachments": lampiran_json}
+        ]);
+        let pesan = urai_pesan_discord(&v).unwrap();
+        assert_eq!(pesan.len(), 1);
+        assert_eq!(pesan[0].teks, "");
+        assert_eq!(pesan[0].lampiran.len(), 2);
+        assert_eq!(pesan[0].lampiran[0].jenis, "image");
+        assert_eq!(pesan[0].lampiran[0].id.as_deref(), Some("900"));
+        assert_eq!(pesan[0].lampiran[0].nama_berkas.as_deref(), Some("foto.png"));
+        assert_eq!(pesan[0].lampiran[0].mime.as_deref(), Some("image/png"));
+        assert_eq!(pesan[0].lampiran[0].ukuran, Some(4321));
+        assert!(pesan[0].lampiran[0].url.as_deref().unwrap().contains("cdn.discordapp.com"));
+        assert_eq!(pesan[0].lampiran[0].caption.as_deref(), Some("foto kucing"));
+        assert_eq!(pesan[0].lampiran[1].jenis, "file");
+        // Gateway MESSAGE_CREATE: content jadi caption, attachment ikut.
+        let d = json!({"id": "6", "channel_id": "333", "content": "nih berkasnya",
+                       "author": {"id": "9", "username": "emman"},
+                       "attachments": lampiran_json});
+        let pesan = urai_pesan_gateway(&d).unwrap();
+        assert_eq!(pesan.teks, "nih berkasnya");
+        assert_eq!(pesan.lampiran.len(), 2);
+        // Tanpa teks dan tanpa attachment: tetap None.
+        let d = json!({"id": "7", "channel_id": "333", "content": "",
+                       "author": {"id": "9", "username": "emman"}});
+        assert!(urai_pesan_gateway(&d).is_none());
+    }
+
+    #[test]
+    fn multipart_media_dan_jalur_reaksi() {
+        let (ct, badan) = buat_multipart_media_discord(
+            Some("caption ku"), "foto.png", "image/png", b"PNGDATA", "BATAS",
+        )
+        .unwrap();
+        assert!(ct.contains("boundary=BATAS"));
+        let teks = String::from_utf8(badan).unwrap();
+        assert!(teks.contains("name=\"payload_json\""), "{teks}");
+        assert!(teks.contains(r#""content":"caption ku""#), "{teks}");
+        assert!(teks.contains(r#""attachments":[{"filename":"foto.png","id":0}]"#), "{teks}");
+        assert!(teks.contains("name=\"files[0]\"; filename=\"foto.png\""), "{teks}");
+        assert!(teks.contains("PNGDATA"), "{teks}");
+        assert!(buat_multipart_media_discord(
+            Some(&"a".repeat(2001)), "f.png", "image/png", b"x", "B"
+        )
+        .is_err());
+        let jalur = jalur_reaksi_discord("333", "444", "👍").unwrap();
+        assert!(jalur.starts_with("/channels/333/messages/444/reactions/%F0%9F%91%8D/@me"), "{jalur}");
+        assert!(jalur_reaksi_discord("bukan", "444", "👍").is_err());
+        assert!(jalur_reaksi_discord("333", "444", " ").is_err());
+    }
+
+    #[test]
+    fn kirim_media_reaksi_sunting_hapus_lewat_mock() {
+        let (base, pegangan) = crate::server_mock(4, |permintaan| {
+            if permintaan.starts_with("POST /channels/333/messages") {
+                (200, r#"{"id":"555","channel_id":"333"}"#.to_string())
+            } else if permintaan.contains("/reactions/") {
+                (204, String::new())
+            } else if permintaan.starts_with("PATCH ") {
+                (200, r#"{"id":"555","channel_id":"333","content":"baru"}"#.to_string())
+            } else if permintaan.starts_with("DELETE ") {
+                (204, String::new())
+            } else {
+                (404, r#"{"message":"tidak dikenal","code":0}"#.to_string())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("monclaw-dc-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let berkas = dir.join("catatan.txt");
+        std::fs::write(&berkas, b"isi catatan").unwrap();
+        let dc = Discord::baru("token-uji").unwrap().dengan_base_url(base);
+        assert_eq!(dc.kirim_media("333", &berkas, Some("nih")).unwrap(), "555");
+        dc.reaksi("333", "555", "🔥").unwrap();
+        dc.sunting("333", "555", "teks baru").unwrap();
+        dc.hapus("333", "555").unwrap();
+        // Validasi sebelum jaringan.
+        assert!(dc.reaksi("333", "555", "").is_err());
+        assert!(dc.kirim_media("bukan", &berkas, None).is_err());
+        let permintaan = pegangan.join().unwrap();
+        assert_eq!(permintaan.len(), 4);
+        assert!(permintaan[0].contains("multipart/form-data; boundary="), "{}", permintaan[0]);
+        assert!(permintaan[0].contains("files[0]") && permintaan[0].contains("isi catatan"), "{}", permintaan[0]);
+        assert!(permintaan[1].starts_with("PUT /channels/333/messages/555/reactions/"), "{}", permintaan[1]);
+        assert!(permintaan[1].contains("/@me"), "{}", permintaan[1]);
+        assert!(permintaan[2].starts_with("PATCH /channels/333/messages/555"), "{}", permintaan[2]);
+        assert!(permintaan[2].contains(r#""content":"teks baru""#), "{}", permintaan[2]);
+        assert!(permintaan[3].starts_with("DELETE /channels/333/messages/555"), "{}", permintaan[3]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Server Gateway mock: Hello -> baca Identify/Resume -> READY/RESUMED

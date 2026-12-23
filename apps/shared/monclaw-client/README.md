@@ -22,10 +22,10 @@ cargo run --offline --features ws --example probe -- ws://127.0.0.1:18789/ --cha
 # token bila perlu: MONCLAW_GATEWAY_TOKEN=... (env saja, tidak dicetak)
 ```
 
-Terverifikasi 24 Des 2026 di VM Linux: 9 tes lulus; probe melawan
+Terverifikasi di Linux: 9 tes lulus; probe melawan
 gateway lokal model mock/mock sampai event chat final.
 
-Yang belum (jujur): wss/TLS, tanda tangan perangkat Ed25519 +
+Keterbatasan: wss/TLS, tanda tangan perangkat Ed25519 +
 pairing (gateway memverifikasinya bila `params.device` dikirim;
-scaffolding tidak mengirim device, jadi auth-nya token gateway /
+kerangka awal tidak mengirim device, jadi auth-nya token gateway /
 tanpa auth di loopback), penyimpanan token aman.

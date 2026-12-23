@@ -232,6 +232,8 @@ pub fn urai_terima_signal(v: &Value) -> Hasil<Vec<PesanMasuk>> {
                 .get("timestamp")
                 .and_then(id_ke_string)
                 .unwrap_or_default(),
+
+            lampiran: Vec::new(),
         });
     }
     Ok(hasil)

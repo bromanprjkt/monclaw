@@ -369,6 +369,8 @@ impl ServerA2a {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
+
+                    lampiran: Vec::new(),
                 };
                 let task = match penangan.tangani(&pesan) {
                     Ok(balasan) => buat_task_a2a(

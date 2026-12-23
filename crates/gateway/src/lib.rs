@@ -9,6 +9,7 @@ pub mod methods;
 pub mod protocol;
 pub mod registry;
 pub mod sisa;
+pub mod ui_tertanam;
 
 use monclaw_agent::Agen;
 use monclaw_core::{Config, Hasil, Sesi};
@@ -139,7 +140,7 @@ fn tangani(aliran: &mut TcpStream, config: &Config, state_dir: &PathBuf,
             "ok": true, "model": config.agents.model,
             "stateDir": state_dir.display().to_string(),
             "version": monclaw_core::VERSI,
-            "uiDir": direktori_ui(config, state_dir).map(|d| d.display().to_string()),
+            "uiDir": direktori_ui(config, state_dir).map(|d| d.display().to_string()).unwrap_or_else(|| "tertanam".into()),
         })),
         ("POST", "/chat") => {
             let v: Value = serde_json::from_str(&isi).unwrap_or(Value::Null);
@@ -166,8 +167,7 @@ fn tangani(aliran: &mut TcpStream, config: &Config, state_dir: &PathBuf,
         ("GET", "/ws") => tangani_ws(aliran, config, state_dir, &header, &jalur, token, kunci, registry),
         ("GET", _) => match direktori_ui(config, state_dir) {
             Some(ui) => sajikan_ui(aliran, &ui, jalur_bersih),
-            None => kirim_json(aliran, 404, &json!({"error": "UI web tidak ditemukan; set gateway.ui_dir / MONCLAW_UI_DIR ke dist/control-ui",
-                "endpoints": ["GET /health", "GET /status", "POST /chat", "POST /chat/stream", "GET /ws"]})),
+            None => sajikan_ui_tertanam(aliran, jalur_bersih),
         },
         _ => kirim_json(aliran, 404, &json!({"error": "endpoint tidak ditemukan",
             "endpoints": ["GET /health", "GET /status", "POST /chat", "POST /chat/stream", "GET /ws"]})),
@@ -206,22 +206,28 @@ mod tests {
         let resp = minta(&format!("POST /chat HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{badan}", badan.len()));
         assert!(resp.contains("halo gateway"), "{resp}");
         assert!(minta("POST /ngawur HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n").contains("404"));
+        // UI tertanam: GET / 200 HTML walau tidak ada dist eksternal.
+        let ui = minta("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(ui.contains("200 OK") && ui.contains("MonClaw"), "{ui}");
         let _ = std::fs::remove_dir_all(&state);
     }
 }
 
 // ---------- UI web bawaan, SSE, WebSocket ----------
 
-/// Direktori UI: env MONCLAW_UI_DIR > config gateway.ui_dir >
-/// <state>/control-ui > ~/workspace/monclaw/dist/control-ui (UI bawaan
-/// OpenClaw/MonClaw TS, dipakai apa adanya, tidak ditulis ulang).
+/// Direktori UI eksternal: env MONCLAW_UI_DIR > config gateway.ui_dir >
+/// <state>/control-ui > di samping binary (control-ui/) >
+/// ../share/monclaw/control-ui. Bila tidak ada, gateway menyajikan
+/// Control UI tertanam di binary (ui_tertanam), jadi rilis binary
+/// tunggal tetap punya UI web tanpa berkas tambahan.
 pub fn direktori_ui(config: &Config, state_dir: &PathBuf) -> Option<PathBuf> {
     let kandidat: Vec<PathBuf> = [
         std::env::var("MONCLAW_UI_DIR").ok().map(PathBuf::from),
         config.gateway.ui_dir.clone().map(PathBuf::from),
         Some(state_dir.join("control-ui")),
-        monclaw_core::direktori_rumah().ok()
-            .map(|h| h.join("workspace/monclaw/dist/control-ui")),
+        std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("control-ui"))),
+        std::env::current_exe().ok().and_then(|e| e.parent()
+            .map(|d| d.join("../share/monclaw/control-ui"))),
     ].into_iter().flatten().collect();
     kandidat.into_iter().find(|d| d.join("index.html").is_file())
 }
@@ -252,6 +258,21 @@ fn kirim_berkas(aliran: &mut TcpStream, jalur: &std::path::Path) -> Hasil<()> {
         tipe_konten(jalur), isi.len());
     aliran.write_all(kepala.as_bytes()).map_err(|e| e.to_string())?;
     aliran.write_all(&isi).map_err(|e| e.to_string())
+}
+
+/// Sajikan Control UI tertanam; rute SPA -> halaman yang sama,
+/// aset berekstensi yang tidak ada tetap 404.
+fn sajikan_ui_tertanam(aliran: &mut TcpStream, jalur_url: &str) -> Hasil<()> {
+    let bersih = jalur_url.trim_start_matches('/');
+    if !bersih.is_empty() && bersih.contains('.') && bersih != "index.html" {
+        return kirim_json(aliran, 404, &json!({"error": "berkas UI tidak ditemukan"}));
+    }
+    let isi = ui_tertanam::HTML;
+    let kepala = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n", isi.len());
+    aliran.write_all(kepala.as_bytes()).map_err(|e| e.to_string())?;
+    aliran.write_all(isi.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Sajikan berkas UI statis; jalur SPA tak dikenal -> index.html.

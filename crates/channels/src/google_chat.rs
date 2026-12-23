@@ -202,6 +202,8 @@ pub fn urai_event_google_chat(v: &Value) -> Hasil<Option<PesanMasuk>> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+
+        lampiran: Vec::new(),
     }))
 }
 

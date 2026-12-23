@@ -1,8 +1,8 @@
 # GAP-INVENTORY — Ekstensi TS vs MonClaw Rust
 
-Inventaris semua entri `extensions/` MonClaw TS (di `~/workspace/monclaw/extensions`)
+Inventaris semua entri `extensions/` OpenClaw
 dibandingkan dengan crate Rust `crates/extensions` dan `crates/channels`.
-Dokumen ini jujur soal gap: tercantum di katalog **tidak** berarti
+Dokumen ini mencatat kesenjangan implementasi: tercantum di katalog **tidak** berarti
 implementasi Rust-nya ada.
 
 ## Ringkasan hitungan
@@ -55,7 +55,7 @@ implementasi Rust-nya ada.
 - `RegistriKanalPlugin::daftarkan_katalog[_semua]` mendaftarkan
   metadata channel katalog dengan status `Terdaftar` — metadata saja,
   bukan channel berjalan.
-- Batasan jujur: siklus hidup channel plugin TS itu sendiri (gateway,
+- Batasan: siklus hidup channel plugin JavaScript/TypeScript itu sendiri (gateway,
   inbound/outbound TS) tidak dijalankan; kirim/terima native ada di
   crate `channels` untuk channel di bawah.
 
@@ -70,7 +70,7 @@ di config dan tidak muncul di pesan galat/Debug.
 | line | push + reply (`balas`) | webhook events teks | X-Line-Signature HMAC-SHA256 base64 | `LINE_CHANNEL_ACCESS_TOKEN`, `LINE_CHANNEL_SECRET` |
 | mattermost | REST v4 posts | outgoing webhook form/JSON | token webhook | `MATTERMOST_BASE_URL`, `MATTERMOST_BOT_TOKEN`, `MATTERMOST_WEBHOOK_TOKEN` |
 | googlechat | incoming webhook space **atau** Chat API `spaces/…` | event klasik + `chat.messagePayload` | JWT Google RS256 terverifikasi | `GOOGLE_CHAT_WEBHOOK_URL` / `GOOGLE_CHAT_ACCESS_TOKEN` |
-| feishu | tenant token + im/v1 messages | `im.message.receive_v1`, url_verification | verification token; event terenkripsi **ditolak jujur** | `FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_VERIFICATION_TOKEN`, `FEISHU_BASE_URL` (Lark) |
+| feishu | tenant token + im/v1 messages | `im.message.receive_v1`, url_verification | verification token; event terenkripsi **ditolak** | `FEISHU_APP_ID`, `FEISHU_APP_SECRET`, `FEISHU_VERIFICATION_TOKEN`, `FEISHU_BASE_URL` (Lark) |
 | imessage | **bridge stub**: POST `{bridge}/send` | webhook bridge longgar | Bearer token bridge | `IMESSAGE_BRIDGE_URL`, `IMESSAGE_BRIDGE_TOKEN` |
 | msteams | incoming webhook | outgoing webhook | HMAC Authorization | `MSTEAMS_WEBHOOK_URL`, `MSTEAMS_HMAC_SECRET` |
 | nextcloud-talk | OCS chat (app password) | bot webhook ActivityStreams | tanda tangan bot HMAC-SHA256 terverifikasi | `NEXTCLOUD_BASE_URL`, `NEXTCLOUD_USER`, `NEXTCLOUD_APP_PASSWORD` |
@@ -85,7 +85,7 @@ jelas, tidak ada sukses palsu. Teams bukan Bot Framework penuh;
 Google Chat jalur webhook hanya satu space dan jalur API tidak
 mengurus refresh OAuth; Feishu tool Bitable/Doc/Drive tidak
 diimplementasikan; Zalo refresh token OA tidak diurus dan `zalouser`
-(sesi pribadi tidak resmi) sengaja tidak diimplementasikan; SMS
+(sesi pribadi tidak resmi) tidak diimplementasikan; SMS
 berbayar per pesan di akun Twilio pemanggil.
 
 ## Channel yang masih gap (2 dari 28)
@@ -99,21 +99,21 @@ Tahap 5 menambah native: nostr (BIP-340 Schnorr + NIP-04 AES-256-CBC murni,
 relay WS + AUTH NIP-42), buzz (kind 9 di relay Nostr), x (API v2 post/DM/CRC),
 a2a (agent card + JSON-RPC SendMessage/GetTask), clickclack (REST bearer +
 polling), qa-channel (bus QA loopback saja), raft (wake bridge terverifikasi
-token; kirim galat jujur sesuai desain TS), tlon (login Eyrie + poke DM/grup).
+token; kirim galat eksplisit sesuai desain OpenClaw), tlon (login Eyrie + poke DM/grup).
 Daemon langganan persisten kanal baru (REQ Nostr/Buzz, SSE Tlon, WS
 ClickClack) belum diikat ke daemon; kirim/urai/verifikasi/polling teruji mock.
 
 ## Provider / tool / other
 
 107 provider, 21 tool, dan 42 other **tidak** diimplementasikan di
-dua crate ini: yang ada katalog tertanam + loader plugin TS generik
+dua crate ini: yang ada katalog tertanam + loader plugin JavaScript/TypeScript generik
 (tool TS bisa dipanggil lewat shim bila entry-nya kompatibel).
 Implementasi provider/tool native adalah wilayah crate
 `providers`/`tools` dan tidak diaudit di dokumen ini. Sembilan berkas
 lepas (`AGENTS.md`, `ACTIVITY_ICON_SOURCES.md`, `ICON_SOURCES.md`,
 `tsconfig*.json` ×3, tiga tes lepas `music-generation-providers.live.test.ts`,
 `video-generation-providers.live.test.ts`, `plugin-entry.cli-laziness.test.ts`) bukan ekstensi sama sekali dan
-hanya dicatat supaya hitungan 198 jujur.
+hanya dicatat supaya hitungan 198.
 
 ## Inventaris lengkap (198)
 
@@ -198,7 +198,7 @@ hanya dicatat supaya hitungan 198 jujur.
 | huggingface | provider | `huggingface/index.ts` | katalog + loader TS generik |
 | image-generation-core | other | `—` | tanpa manifest; katalog saja |
 | imap | other | `imap/index.ts` | katalog + loader TS generik |
-| imessage | channel | `imessage/index.ts` | bridge stub jujur (butuh Mac) |
+| imessage | channel | `imessage/index.ts` | bridge (memerlukan Mac) (butuh Mac) |
 | inworld | provider | `inworld/index.ts` | katalog + loader TS generik |
 | irc | channel | `irc/index.ts` | native Rust (crate channels, teks) |
 | kie | provider | `kie/index.ts` | katalog + loader TS generik |
@@ -263,7 +263,7 @@ hanya dicatat supaya hitungan 198 jujur.
 | qwen | provider | `qwen/index.ts` | katalog + loader TS generik |
 | radius | provider | `radius/index.ts` | katalog + loader TS generik |
 | raft | channel | `raft/index.ts` | native Rust (crate channels, teks) |
-| reef | channel | `reef/index.ts` | native Rust tahap 7 (E2E+pinning+guard fail-closed) |
+| reef | channel | `reef/index.ts` | native Rust (E2E+pinning+guard fail-closed) |
 | requesty | provider | `requesty/index.ts` | katalog + loader TS generik |
 | rerank | provider | `rerank/index.ts` | katalog + loader TS generik |
 | runway | provider | `runway/index.ts` | katalog + loader TS generik |

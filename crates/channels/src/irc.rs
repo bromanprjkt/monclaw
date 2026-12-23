@@ -404,6 +404,8 @@ pub fn urai_privmsg_irc(baris: &str) -> Option<PesanMasuk> {
         chat_id,
         teks: teks.to_string(),
         id: String::new(),
+
+        lampiran: Vec::new(),
     })
 }
 

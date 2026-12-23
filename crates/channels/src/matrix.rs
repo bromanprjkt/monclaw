@@ -321,6 +321,8 @@ pub fn urai_sync_matrix(
                     .get("event_id")
                     .and_then(id_ke_string)
                     .unwrap_or_default(),
+
+                lampiran: Vec::new(),
             });
         }
     }

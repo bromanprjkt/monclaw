@@ -13,6 +13,7 @@ mod update;
 mod extra;
 mod lanjut;
 mod lanjut2;
+mod lanjut3;
 
 const BANTUAN: &str = "\
 MonClaw — agen AI pribadi (versi Rust)
@@ -30,9 +31,15 @@ Perintah:
   status                              Tampilkan status & konfigurasi ringkas
   doctor                              Periksa kesehatan instalasi
   config show|init|get|set|unset|validate|file  Konfigurasi
-  dashboard|health|sessions|agents    Control UI, kesehatan gateway, sesi, agen
+  dashboard|health|agents             Control UI, kesehatan gateway, agen
+  sessions list|show|delete|export    Sesi agen (delete butuh --force; export [--format json|md] [--out berkas])
+  logs [--lines N] [--follow]         Log berkas state (daemon.log, logs/*.log; systemd: daemon logs)
+  security audit [--json]             Audit keamanan: izin berkas, bind/token gateway, exec, secret di config
+  uninstall [--force] [--purge-state] Hapus service daemon; binary & workspace tidak dihapus otomatis
   backup create|reset --force         Cadangan state / reset config
   message send --channel <k> --target <id> <teks>  Kirim pesan kanal
+  message send --channel <k> --target <id> --media <berkas> [--caption <teks>]
+  message react|edit|delete --channel <k> --target <id> --message-id <id> [--emoji <e>|<teks>]
   models                              Daftar provider & model dikenal
   profile list [--json]               Daftar profil
   profile create <nama>               Buat profil baru
@@ -115,6 +122,9 @@ fn jalankan(args_awal: &[String]) -> Hasil<()> {
         "backup" => extra::backup_cmd(sisa),
         "reset" => extra::reset_cmd(sisa),
         "message" => extra::message_cmd(sisa),
+        "logs" | "log" => lanjut3::logs_cmd(sisa),
+        "security" => lanjut3::security_cmd(sisa),
+        "uninstall" => lanjut3::uninstall_cmd(sisa),
         "completion" => extra::completion_cmd(sisa),
         "chat" | "tui" | "terminal" => agent_cmd(sisa),
         "docs" => { println!("Dokumentasi MonClaw: https://github.com/bromanprjkt/monclaw#readme"); println!("{BANTUAN}"); Ok(()) }

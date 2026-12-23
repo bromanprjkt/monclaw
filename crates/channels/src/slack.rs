@@ -246,6 +246,8 @@ pub fn urai_peristiwa_slack(v: &Value) -> Hasil<PeristiwaSlack> {
                     .and_then(|x| x.as_str())
                     .unwrap_or_default()
                     .to_string(),
+
+                lampiran: Vec::new(),
             }))
         }
         Some(lain) => Err(format!("Tipe payload Events API Slack tidak dikenal: {lain:?}")),

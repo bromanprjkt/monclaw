@@ -8,8 +8,9 @@
 //! template message ([`WhatsApp::kirim_template`]).
 
 use crate::{
-    agen, env_wajib, id_ke_string, pastikan_id_numerik, pastikan_teks, pastikan_token,
-    persen_decode, tangani_respons, Kanal, PesanMasuk,
+    agen, baca_berkas_media, boundary_multipart, buat_multipart, env_wajib, id_ke_string,
+    pastikan_id_numerik, pastikan_teks, pastikan_token, persen_decode, tangani_respons, Kanal,
+    Lampiran, PesanMasuk,
 };
 use monclaw_core::Hasil;
 use serde_json::{json, Value};
@@ -17,6 +18,8 @@ use std::fmt;
 
 const LAYANAN: &str = "WhatsApp";
 const BATAS_TEKS: usize = 4096;
+/// Batas caption media Cloud API.
+const BATAS_CAPTION: usize = 1024;
 
 #[derive(Clone)]
 pub struct WhatsApp {
@@ -109,6 +112,60 @@ impl Kanal for WhatsApp {
         let v = tangani_respons(LAYANAN, req.call(), Some(&self.token))?;
         urai_info_whatsapp(&v)
     }
+
+    /// Kirim berkas lokal dua langkah Cloud API: unggah ke
+    /// `/{phone_number_id}/media` (multipart) untuk media id, lalu
+    /// kirim pesan image/video/audio/document yang merujuk id itu.
+    /// MIME yang tidak didukung sebagai media native (mis. gif/webp/
+    /// wav/mov) dikirim sebagai document supaya tetap sampai.
+    /// Caption audio tidak didukung Meta: galat jujur sebelum unggah.
+    fn kirim_media(
+        &self,
+        tujuan: &str,
+        path: &std::path::Path,
+        caption: Option<&str>,
+    ) -> Hasil<String> {
+        let (nama, isi, mime) = baca_berkas_media(LAYANAN, path)?;
+        // Validasi payload dulu (nomor, caption) sebelum mengunggah,
+        // supaya tidak ada media yatim di server Meta.
+        let _ = buat_payload_media_whatsapp(tujuan, "media-id-uji", &nama, mime, caption)?;
+        let (content_type, badan) =
+            buat_multipart_unggah_whatsapp(&nama, mime, &isi, &boundary_multipart());
+        let req = self
+            .permintaan("POST", &format!("/{}/media", self.phone_number_id))
+            .set("Content-Type", &content_type);
+        let v = tangani_respons(LAYANAN, req.send_bytes(&badan), Some(&self.token))?;
+        let media_id = urai_unggah_media_whatsapp(&v)?;
+        let payload = buat_payload_media_whatsapp(tujuan, &media_id, &nama, mime, caption)?;
+        let req = self.permintaan("POST", &format!("/{}/messages", self.phone_number_id));
+        let v = tangani_respons(LAYANAN, req.send_json(payload), Some(&self.token))?;
+        urai_kirim_whatsapp(&v)
+    }
+
+    /// Reaksi emoji Cloud API (type=reaction); emoji kosong mencabut
+    /// reaksi. `tujuan` nomor penerima, `id_pesan` wamid pesan asal.
+    fn reaksi(&self, tujuan: &str, id_pesan: &str, emoji: &str) -> Hasil<()> {
+        let payload = buat_payload_reaksi_whatsapp(tujuan, id_pesan, emoji)?;
+        let req = self.permintaan("POST", &format!("/{}/messages", self.phone_number_id));
+        let v = tangani_respons(LAYANAN, req.send_json(payload), Some(&self.token))?;
+        periksa_galat_whatsapp(&v)
+    }
+
+    /// Cloud API tidak menyediakan edit pesan terkirim.
+    fn sunting(&self, _tujuan: &str, _id_pesan: &str, _teks_baru: &str) -> Hasil<()> {
+        Err(
+            "WhatsApp Cloud API tidak mendukung menyunting pesan terkirim; kirim pesan koreksi baru."
+                .into(),
+        )
+    }
+
+    /// Cloud API tidak menyediakan hapus pesan terkirim.
+    fn hapus(&self, _tujuan: &str, _id_pesan: &str) -> Hasil<()> {
+        Err(
+            "WhatsApp Cloud API tidak mendukung menghapus pesan terkirim dari sisi pengirim bisnis."
+                .into(),
+        )
+    }
 }
 
 // ---------- Fungsi murni (tanpa jaringan) ----------
@@ -165,6 +222,110 @@ pub fn buat_payload_mengetik_whatsapp(message_id: &str) -> Hasil<Value> {
         "status": "read",
         "message_id": message_id,
         "typing_indicator": { "type": "text" }
+    }))
+}
+
+/// Jenis pesan media Cloud API untuk satu MIME. Hanya format yang
+/// Meta terima sebagai media native yang dipetakan native; sisanya
+/// "document" (tetap terkirim sebagai berkas).
+pub fn jenis_pesan_media_whatsapp(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" | "image/png" => "image",
+        "video/mp4" | "video/3gpp" => "video",
+        "audio/aac" | "audio/mp4" | "audio/mpeg" | "audio/amr" | "audio/ogg" => "audio",
+        _ => "document",
+    }
+}
+
+/// Badan multipart unggah media WhatsApp (murni): field
+/// messaging_product + type (mime), berkas di field `file`.
+pub fn buat_multipart_unggah_whatsapp(
+    nama_berkas: &str,
+    mime: &str,
+    isi: &[u8],
+    boundary: &str,
+) -> (String, Vec<u8>) {
+    buat_multipart(
+        boundary,
+        &[("messaging_product", "whatsapp"), ("type", mime)],
+        "file",
+        nama_berkas,
+        mime,
+        isi,
+    )
+}
+
+/// Media id dari respons unggah `/{phone_number_id}/media` ({id}).
+pub fn urai_unggah_media_whatsapp(v: &Value) -> Hasil<String> {
+    periksa_galat_whatsapp(v)?;
+    v.get("id").and_then(id_ke_string).ok_or_else(|| {
+        "Respons unggah media WhatsApp tanpa id; media mungkin sudah terunggah, periksa sebelum mengunggah ulang."
+            .to_string()
+    })
+}
+
+/// Payload kirim media yang sudah terunggah. Caption hanya untuk
+/// image/video/document (maks 1024); audio bercaption ditolak jujur.
+/// `filename` hanya dikirim untuk document.
+pub fn buat_payload_media_whatsapp(
+    tujuan: &str,
+    media_id: &str,
+    nama_berkas: &str,
+    mime: &str,
+    caption: Option<&str>,
+) -> Hasil<Value> {
+    if media_id.trim().is_empty() {
+        return Err("Media id WhatsApp kosong; unggah berkasnya dulu.".into());
+    }
+    let jenis = jenis_pesan_media_whatsapp(mime);
+    let caption = caption.filter(|c| !c.is_empty());
+    if let Some(c) = caption {
+        if jenis == "audio" {
+            return Err(
+                "Pesan audio WhatsApp tidak mendukung caption; kirim caption sebagai pesan teks terpisah."
+                    .into(),
+            );
+        }
+        if c.chars().count() > BATAS_CAPTION {
+            return Err(format!(
+                "Caption media WhatsApp terlalu panjang: {} karakter, batasnya {BATAS_CAPTION}.",
+                c.chars().count()
+            ));
+        }
+    }
+    let mut media = json!({ "id": media_id.trim() });
+    if let Some(c) = caption {
+        media["caption"] = json!(c);
+    }
+    if jenis == "document" {
+        media["filename"] = json!(nama_berkas);
+    }
+    let mut payload = json!({
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": normalisasi_nomor_whatsapp(tujuan)?,
+        "type": jenis,
+    });
+    payload[jenis] = media;
+    Ok(payload)
+}
+
+/// Payload reaksi emoji WhatsApp. Emoji kosong mencabut reaksi
+/// (sesuai Cloud API), `id_pesan` adalah wamid pesan yang direaksi.
+pub fn buat_payload_reaksi_whatsapp(
+    tujuan: &str,
+    id_pesan: &str,
+    emoji: &str,
+) -> Hasil<Value> {
+    if id_pesan.trim().is_empty() {
+        return Err("message_id WhatsApp kosong; reaksi butuh wamid pesan asal.".into());
+    }
+    Ok(json!({
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "to": normalisasi_nomor_whatsapp(tujuan)?,
+        "type": "reaction",
+        "reaction": { "message_id": id_pesan.trim(), "emoji": emoji.trim() }
     }))
 }
 
@@ -285,10 +446,11 @@ pub fn urai_verifikasi_webhook_whatsapp(kueri: &str, token_diharapkan: &str) -> 
 }
 
 
-/// Urai payload webhook POST WhatsApp menjadi pesan teks masuk.
-/// Status terkirim/terbaca dan pesan non-teks (gambar, audio, dll.)
-/// dilewati. `pengirim` memakai nama profil kontak bila ada,
-/// `chat_id` selalu nomor pengirim (wa_id) untuk membalas.
+/// Urai payload webhook POST WhatsApp menjadi pesan masuk: teks dan
+/// media (image/audio/document/video, caption jadi `teks`, media id
+/// di `lampiran`). Status terkirim/terbaca dan jenis lain (stiker,
+/// reaksi, lokasi, dll.) dilewati. `pengirim` memakai nama profil
+/// kontak bila ada, `chat_id` selalu nomor pengirim (wa_id).
 pub fn urai_webhook_whatsapp(v: &Value) -> Hasil<Vec<PesanMasuk>> {
     periksa_galat_whatsapp(v)?;
     let entri = v
@@ -325,16 +487,52 @@ pub fn urai_webhook_whatsapp(v: &Value) -> Hasil<Vec<PesanMasuk>> {
                 None => continue, // mis. hanya statuses
             };
             for pesan in pesan_daftar {
-                if pesan.get("type").and_then(|x| x.as_str()) != Some("text") {
+                let jenis = pesan.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                let (teks, lampiran) = if jenis == "text" {
+                    match pesan
+                        .get("text")
+                        .and_then(|t| t.get("body"))
+                        .and_then(|x| x.as_str())
+                    {
+                        Some(t) if !t.is_empty() => (t.to_string(), Vec::new()),
+                        _ => continue,
+                    }
+                } else if matches!(jenis, "image" | "audio" | "document" | "video") {
+                    let media = match pesan.get(jenis) {
+                        Some(m) if m.is_object() => m,
+                        _ => continue,
+                    };
+                    let caption = media
+                        .get("caption")
+                        .and_then(|x| x.as_str())
+                        .filter(|c| !c.is_empty())
+                        .map(|c| c.to_string());
+                    // Pesan suara datang sebagai audio + voice:true.
+                    let jenis_lampiran = if jenis == "audio"
+                        && media.get("voice").and_then(|x| x.as_bool()) == Some(true)
+                    {
+                        "voice"
+                    } else {
+                        jenis
+                    };
+                    let lampiran = vec![Lampiran {
+                        jenis: jenis_lampiran.to_string(),
+                        id: media.get("id").and_then(id_ke_string),
+                        url: None,
+                        nama_berkas: media
+                            .get("filename")
+                            .and_then(|x| x.as_str())
+                            .map(|n| n.to_string()),
+                        mime: media
+                            .get("mime_type")
+                            .and_then(|x| x.as_str())
+                            .map(|m| m.to_string()),
+                        ukuran: None,
+                        caption: caption.clone(),
+                    }];
+                    (caption.unwrap_or_default(), lampiran)
+                } else {
                     continue;
-                }
-                let teks = match pesan
-                    .get("text")
-                    .and_then(|t| t.get("body"))
-                    .and_then(|x| x.as_str())
-                {
-                    Some(t) if !t.is_empty() => t,
-                    _ => continue,
                 };
                 let dari = match pesan.get("from").and_then(|x| x.as_str()) {
                     Some(d) if !d.is_empty() => d,
@@ -349,8 +547,9 @@ pub fn urai_webhook_whatsapp(v: &Value) -> Hasil<Vec<PesanMasuk>> {
                     kanal: "whatsapp".into(),
                     pengirim,
                     chat_id: dari.to_string(),
-                    teks: teks.to_string(),
+                    teks,
                     id: pesan.get("id").and_then(id_ke_string).unwrap_or_default(),
+                    lampiran,
                 });
             }
         }
@@ -861,7 +1060,7 @@ mod tests {
             }]
         });
         let pesan = urai_webhook_whatsapp(&v).unwrap();
-        assert_eq!(pesan.len(), 1);
+        assert_eq!(pesan.len(), 2);
         assert_eq!(
             pesan[0],
             PesanMasuk {
@@ -870,10 +1069,150 @@ mod tests {
                 chat_id: "6281234567890".into(),
                 teks: "halo mon".into(),
                 id: "wamid.1".into(),
+                lampiran: Vec::new(),
             }
         );
+        assert_eq!(pesan[1].teks, "");
+        assert_eq!(pesan[1].lampiran.len(), 1);
+        assert_eq!(pesan[1].lampiran[0].jenis, "image");
+        assert_eq!(pesan[1].lampiran[0].id.as_deref(), Some("media1"));
         assert!(urai_webhook_whatsapp(&json!({"object": "lain"})).is_err());
         assert!(urai_webhook_whatsapp(&json!({"entry": []})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn urai_webhook_media_caption_dan_voice() {
+        let buat = |pesan: Value| {
+            json!({"entry": [{"changes": [{"value": {
+                "contacts": [{"profile": {"name": "Emman"}, "wa_id": "6281234567890"}],
+                "messages": [pesan]
+            }}]}]})
+        };
+        let v = buat(json!({"from": "6281234567890", "id": "wamid.2", "type": "image",
+            "image": {"id": "media-img", "mime_type": "image/jpeg", "caption": "foto ku", "sha256": "abc"}}));
+        let pesan = urai_webhook_whatsapp(&v).unwrap();
+        assert_eq!(pesan[0].teks, "foto ku");
+        assert_eq!(pesan[0].lampiran[0].jenis, "image");
+        assert_eq!(pesan[0].lampiran[0].id.as_deref(), Some("media-img"));
+        assert_eq!(pesan[0].lampiran[0].mime.as_deref(), Some("image/jpeg"));
+        assert_eq!(pesan[0].lampiran[0].caption.as_deref(), Some("foto ku"));
+
+        let v = buat(json!({"from": "6281234567890", "id": "wamid.3", "type": "audio",
+            "audio": {"id": "media-vn", "mime_type": "audio/ogg; codecs=opus", "voice": true}}));
+        let pesan = urai_webhook_whatsapp(&v).unwrap();
+        assert_eq!(pesan[0].lampiran[0].jenis, "voice");
+
+        let v = buat(json!({"from": "6281234567890", "id": "wamid.4", "type": "document",
+            "document": {"id": "media-dok", "mime_type": "application/pdf",
+                         "filename": "laporan.pdf", "caption": "laporannya"}}));
+        let pesan = urai_webhook_whatsapp(&v).unwrap();
+        assert_eq!(pesan[0].lampiran[0].jenis, "document");
+        assert_eq!(pesan[0].lampiran[0].nama_berkas.as_deref(), Some("laporan.pdf"));
+        assert_eq!(pesan[0].teks, "laporannya");
+
+        let v = buat(json!({"from": "6281234567890", "id": "wamid.5", "type": "video",
+            "video": {"id": "media-vid", "mime_type": "video/mp4", "caption": "klip"}}));
+        let pesan = urai_webhook_whatsapp(&v).unwrap();
+        assert_eq!(pesan[0].lampiran[0].jenis, "video");
+
+        // Stiker/reaksi masuk tetap dilewati.
+        let v = buat(json!({"from": "6281234567890", "id": "wamid.6", "type": "sticker",
+            "sticker": {"id": "media-stiker", "mime_type": "image/webp"}}));
+        assert!(urai_webhook_whatsapp(&v).unwrap().is_empty());
+    }
+
+    #[test]
+    fn payload_media_unggah_dan_reaksi() {
+        assert_eq!(jenis_pesan_media_whatsapp("image/png"), "image");
+        assert_eq!(jenis_pesan_media_whatsapp("image/gif"), "document");
+        assert_eq!(jenis_pesan_media_whatsapp("audio/ogg"), "audio");
+        assert_eq!(jenis_pesan_media_whatsapp("audio/wav"), "document");
+        assert_eq!(jenis_pesan_media_whatsapp("video/mp4"), "video");
+        assert_eq!(jenis_pesan_media_whatsapp("application/pdf"), "document");
+
+        let (ct, badan) = buat_multipart_unggah_whatsapp("foto.png", "image/png", b"PNGDATA", "BATAS");
+        assert!(ct.contains("boundary=BATAS"));
+        let teks = String::from_utf8(badan).unwrap();
+        assert!(teks.contains("name=\"messaging_product\"\r\n\r\nwhatsapp\r\n"), "{teks}");
+        assert!(teks.contains("name=\"type\"\r\n\r\nimage/png\r\n"), "{teks}");
+        assert!(teks.contains("name=\"file\"; filename=\"foto.png\""), "{teks}");
+        assert!(teks.contains("PNGDATA"), "{teks}");
+        assert_eq!(urai_unggah_media_whatsapp(&json!({"id": "media-9"})).unwrap(), "media-9");
+        assert!(urai_unggah_media_whatsapp(&json!({})).is_err());
+
+        let p = buat_payload_media_whatsapp(
+            "+62 812-3456-7890", "media-9", "foto.png", "image/png", Some("halo"),
+        )
+        .unwrap();
+        assert_eq!(p["type"], "image");
+        assert_eq!(p["to"], "6281234567890");
+        assert_eq!(p["image"], json!({"id": "media-9", "caption": "halo"}));
+        let p = buat_payload_media_whatsapp(
+            "6281234567890", "media-9", "laporan.pdf", "application/pdf", None,
+        )
+        .unwrap();
+        assert_eq!(p["type"], "document");
+        assert_eq!(p["document"], json!({"id": "media-9", "filename": "laporan.pdf"}));
+        // Audio bercaption + caption kepanjangan ditolak jujur.
+        assert!(buat_payload_media_whatsapp(
+            "6281234567890", "m", "suara.ogg", "audio/ogg", Some("cap")
+        )
+        .is_err());
+        assert!(buat_payload_media_whatsapp(
+            "6281234567890", "m", "f.png", "image/png", Some(&"a".repeat(1025))
+        )
+        .is_err());
+
+        let p = buat_payload_reaksi_whatsapp("6281234567890", "wamid.1", "👍").unwrap();
+        assert_eq!(p["type"], "reaction");
+        assert_eq!(p["reaction"], json!({"message_id": "wamid.1", "emoji": "👍"}));
+        assert_eq!(
+            buat_payload_reaksi_whatsapp("6281234567890", "wamid.1", "").unwrap()["reaction"]["emoji"],
+            "",
+            "emoji kosong mencabut reaksi"
+        );
+        assert!(buat_payload_reaksi_whatsapp("6281234567890", " ", "👍").is_err());
+    }
+
+    #[test]
+    fn kirim_media_unggah_lalu_kirim_dan_reaksi_lewat_mock() {
+        let (base, pegangan) = crate::server_mock(3, |permintaan| {
+            if permintaan.contains("/123456/media") {
+                (200, r#"{"id":"media-77"}"#.to_string())
+            } else if permintaan.contains("/123456/messages") {
+                (200, r#"{"messages":[{"id":"wamid.M1"}]}"#.to_string())
+            } else {
+                (404, r#"{"error":{"message":"tidak dikenal","code":100}}"#.to_string())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("monclaw-wa-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let berkas = dir.join("foto.png");
+        std::fs::write(&berkas, b"PNGDATA").unwrap();
+        let wa = WhatsApp::baru("token-uji", "123456").unwrap().dengan_base_url(base);
+        assert_eq!(
+            wa.kirim_media("6281234567890", &berkas, Some("caption ku")).unwrap(),
+            "wamid.M1"
+        );
+        wa.reaksi("6281234567890", "wamid.M1", "🔥").unwrap();
+        // Sunting/hapus: Cloud API tidak mendukung, galat jujur tanpa jaringan.
+        assert!(wa.sunting("6281234567890", "wamid.M1", "baru").unwrap_err().contains("tidak mendukung"));
+        assert!(wa.hapus("6281234567890", "wamid.M1").unwrap_err().contains("tidak mendukung"));
+        let permintaan = pegangan.join().unwrap();
+        assert_eq!(permintaan.len(), 3);
+        // 1) Unggah multipart dulu.
+        assert!(permintaan[0].contains("POST /123456/media"), "{}", permintaan[0]);
+        assert!(permintaan[0].contains("multipart/form-data; boundary="), "{}", permintaan[0]);
+        assert!(permintaan[0].contains("PNGDATA"), "{}", permintaan[0]);
+        // 2) Lalu kirim pesan image merujuk media id hasil unggah.
+        assert!(permintaan[1].contains("POST /123456/messages"), "{}", permintaan[1]);
+        assert!(permintaan[1].contains(r#""type":"image""#), "{}", permintaan[1]);
+        assert!(permintaan[1].contains(r#""id":"media-77""#), "{}", permintaan[1]);
+        assert!(permintaan[1].contains("caption ku"), "{}", permintaan[1]);
+        // 3) Reaksi.
+        assert!(permintaan[2].contains(r#""type":"reaction""#), "{}", permintaan[2]);
+        assert!(permintaan[2].contains("🔥"), "{}", permintaan[2]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

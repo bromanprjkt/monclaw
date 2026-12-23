@@ -7,10 +7,10 @@ DevTools Protocol, dan melakukan klik mouse sungguhan
 berkas skenario JSON. Hasil: `out/latest/report.json` + screenshot
 PNG, termasuk galat konsol/exception yang tertangkap.
 
-## Status jujur
+## Status
 
-VM pembuat harness ini **tidak punya Chromium**, jadi jalur klik
-belum pernah jalan ujung-ke-ujung di sana. Yang terverifikasi:
+Lingkungan pengembangan **tidak memiliki Chromium**, jadi jalur klik
+belum berjalan ujung-ke-ujung. Yang terverifikasi:
 `node --check`, dan mode `--preflight-only` melawan gateway Rust
 lokal + `dist/control-ui` bawaan (health, index, aset JS/CSS 200).
 Preflight bukan bukti klik — laporan menandainya
@@ -30,7 +30,7 @@ model `mock/mock`, tanpa token, loopback saja):
 ```sh
 node click-test.mjs \
   --gateway-bin ../../target/release/monclaw \
-  --ui-dir ~/workspace/monclaw/dist/control-ui
+  --ui-dir <path-dist-control-ui>
 ```
 
 Hanya preflight HTTP (tanpa browser):
@@ -38,14 +38,14 @@ Hanya preflight HTTP (tanpa browser):
 ```sh
 node click-test.mjs --preflight-only \
   --gateway-bin ../../target/release/monclaw \
-  --ui-dir ~/workspace/monclaw/dist/control-ui
+  --ui-dir <path-dist-control-ui>
 ```
 
 Chromium dicari dari `--chrome`, env `MONCLAW_CHROME`/`CHROME_BIN`,
 lalu nama umum di PATH. `--headed` untuk melihat jendelanya.
 `--local-storage kunci=nilai` (boleh berulang) memasang localStorage
 sebelum boot UI — berguna bila build UI menyimpan token di sana;
-harness sengaja tidak menebak kunci tokennya. Untuk gateway bertoken,
+harness tidak menebak kunci tokennya. Untuk gateway bertoken,
 lebih aman uji di loopback tanpa token dengan state sementara
 seperti mode `--gateway-bin`, atau tambah langkah `fillSelector`
 ke skenario sendiri.
@@ -68,5 +68,5 @@ Kode keluar: 0 lolos, 1 langkah wajib gagal, 2 Chromium tidak ada,
 
 `protocol-smoke.mjs` di direktori ini adalah smoke WebSocket tanpa
 browser (challenge -> connect -> hello-ok -> health -> chat.send ->
-event final) untuk membuktikan bentuk frame skeleton app; ia lulus
+event final) untuk membuktikan bentuk frame kerangka awal app; ia lulus
 melawan gateway lokal, tetapi tetap bukan uji klik.

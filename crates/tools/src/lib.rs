@@ -1,4 +1,5 @@
-//! Tool bawaan agen: baca/tulis berkas, daftar direktori, cari teks, exec,
+//! Tool bawaan agen: baca/tulis/edit/apply_patch berkas, daftar direktori,
+//! cari teks, exec,
 //! web_fetch, media_info, browser CDP (browser.rs), pembuatan media
 //! gambar/suara (media_gen.rs), transkripsi/video/musik (media_lanjut.rs),
 //! plus klien MCP (stdio JSON-RPC 2.0) untuk mendaftarkan tool dari server
@@ -6,10 +7,16 @@
 //! Exec dibatasi timeout dan bisa dimatikan lewat config (tools.exec_enabled).
 
 pub mod browser;
+pub mod edit_patch;
 pub mod media_gen;
 pub mod tools_baru;
 pub mod media_lanjut;
 mod base64;
+
+/// Pembuat media (gambar/TTS) diekspos untuk gateway (tts.convert dkk).
+pub use media_gen::PembuatMedia;
+/// Enkode base64 standar, untuk audio hasil TTS di gateway.
+pub use base64::enkode as base64_enkode;
 
 use monclaw_core::Hasil;
 use serde_json::{json, Value};
@@ -42,6 +49,8 @@ impl RegistriTool {
         let mut r = Self { tools: BTreeMap::new() };
         r.daftar(Box::new(BacaBerkas));
         r.daftar(Box::new(TulisBerkas));
+        r.daftar(Box::new(edit_patch::EditBerkas));
+        r.daftar(Box::new(edit_patch::ApplyPatch));
         r.daftar(Box::new(DaftarDirektori));
         r.daftar(Box::new(CariTeks));
         r.daftar(Box::new(Exec));

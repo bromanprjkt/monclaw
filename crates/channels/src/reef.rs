@@ -2618,6 +2618,8 @@ impl Reef {
                             chat_id: peer_relay.to_string(),
                             teks: body.text,
                             id: envelope.id.clone(),
+
+                            lampiran: Vec::new(),
                         },
                         receipt,
                     ))),
@@ -2628,6 +2630,8 @@ impl Reef {
                             chat_id: peer_relay.to_string(),
                             teks: String::new(),
                             id: envelope.id.clone(),
+
+                            lampiran: Vec::new(),
                         },
                         receipt,
                     ))),
@@ -2721,6 +2725,8 @@ impl Reef {
                     chat_id: peer_relay.to_string(),
                     teks: body.text,
                     id: envelope.id.clone(),
+
+                    lampiran: Vec::new(),
                 },
                 receipt,
             )))
@@ -2732,6 +2738,8 @@ impl Reef {
                     chat_id: peer_relay.to_string(),
                     teks: String::new(),
                     id: envelope.id.clone(),
+
+                    lampiran: Vec::new(),
                 },
                 receipt,
             )))

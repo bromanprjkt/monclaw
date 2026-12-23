@@ -1,4 +1,4 @@
-# MonClaw Desktop (Tauri v2, scaffolding)
+# MonClaw Desktop (Tauri v2, kerangka awal)
 
 Satu basis untuk Linux/macOS/Windows. UI polos di `ui/` (tanpa
 framework/build step): `protocol.js` logika murni (diuji
@@ -15,13 +15,11 @@ Ikon di `src-tauri/icons/` adalah **placeholder** (tiga cakaran
 oranye, dibuat programatis) agar bundling tidak terhalang berkas
 hilang — ganti logo final dengan `cargo tauri icon <logo.png>`.
 
-Status jujur: **belum pernah dibangun**. Di VM Linux pembuatnya
-crate `tauri` tidak ada di cache offline (`cargo check --offline`
-gagal resolusi) dan tidak ada webkit2gtk/gtk; macOS butuh Xcode
+Status: **belum terbangun**. Di lingkungan Linux saat ini crate `tauri` tidak tersedia di cache offline dan webkit2gtk/gtk tidak terpasang; macOS butuh Xcode
 CLT, Windows MSVC+WebView2. Yang terverifikasi: sintaks + tes
 protokol UI, JSON/TOML terurai, ikon PNG/ICO/ICNS valid.
 
-Untuk membangun di mesin yang siap:
+Untuk membangun di lingkungan yang memenuhi prasyarat:
 
 ```sh
 sh ../scripts/build-desktop.sh   # preflight + cargo tauri build

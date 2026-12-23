@@ -143,6 +143,8 @@ pub fn urai_wake_raft(v: &Value, profile: &str) -> Hasil<PesanMasuk> {
             "{TEKS_WAKE_RAFT}\n\nUse `raft --profile {profile} message check` to read pending messages and `raft --profile {profile} message send` to respond."
         ),
         id,
+
+        lampiran: Vec::new(),
     })
 }
 

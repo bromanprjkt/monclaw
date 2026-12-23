@@ -268,6 +268,8 @@ pub fn urai_pesan_tlon(memo: &Value, chat_id: &str, id: &str) -> Option<PesanMas
         chat_id: chat_id.to_string(),
         teks,
         id: id.to_string(),
+
+        lampiran: Vec::new(),
     })
 }
 

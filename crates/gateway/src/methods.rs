@@ -11,9 +11,10 @@
 //! - config: berkas config gateway (`ctx.config_path`);
 //! - sesi/agen: berkas sesi + workspace agen seperti sebelumnya.
 //!
-//! Yang jujur belum bisa: TTS/talk.speak (tidak ada provider suara di
-//! gateway Rust) dan channels.start (daemon kanal proses terpisah) —
-//! keduanya menjawab keadaan sebenarnya, bukan pura-pura jalan.
+//! TTS (tts.convert/tts.speak/talk.speak) jalan lewat PembuatMedia
+//! crate tools (OpenAI Audio Speech, kunci dari env); tanpa kunci
+//! menjawab UNAVAILABLE jujur. Yang jujur belum bisa: channels.start
+//! (daemon kanal proses terpisah).
 
 use crate::protocol::{
     baris_sesi, daftar_sesi, frame_event, hash_fnv, id_sesi_ke_kunci, id_unik,
@@ -24,6 +25,7 @@ use crate::registry::{
     base64url, larik, seksi_larik, seksi_objek, sha256_hex, token_acak,
 };
 use monclaw_agent::Agen;
+use monclaw_tools::{base64_enkode, PembuatMedia};
 use monclaw_core::{buang_nilai_sensitif, Config, Peran, Pesan, Sesi};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -407,20 +409,26 @@ pub fn tangani(metode: &str, params: &Value, ctx: &KonteksProtokol,
         "talk.catalog" => talk_catalog(ctx),
         "talk.config" => talk_config(ctx),
         "talk.mode" => talk_mode(params, ctx),
-        "talk.speak" | "tts.convert" | "tts.speak" => Err(tidak_tersedia(
-            "TTS/talk.speak belum tersedia di gateway MonClaw Rust (tidak ada provider suara)")),
+        "talk.speak" | "tts.convert" | "tts.speak" =>
+            tts_bicara(params, ctx, metode),
         "talk.voice.get" => Ok(json!({
             "voice": ctx.registry.baca(|dok| dok.pointer("/talk/voice").cloned()
                 .unwrap_or(Value::Null)),
         })),
         "talk.voice.set" => talk_voice_set(params, ctx),
         "tts.status" => tts_status(ctx),
-        "tts.providers" => Ok(json!({"providers": []})),
+        "tts.providers" => Ok(tts_providers(&PembuatMedia::dari_env())),
         "tts.personas" => Ok(json!({"personas": []})),
         "tts.enable" => tts_ubah(ctx, Some(true), None, None),
         "tts.disable" => tts_ubah(ctx, Some(false), None, None),
-        "tts.setProvider" => tts_ubah(ctx, None,
-            str_param(params, "provider").map(String::from), None),
+        "tts.setProvider" => match str_param(params, "provider") {
+            Some(p) if p == "openai" || p == "openai-compatible" =>
+                tts_ubah(ctx, None, Some("openai".into()), None),
+            Some(p) => Err(galat(format!(
+                "tts.setProvider: provider \"{p}\" tidak terdaftar; \
+                 yang tersedia: openai"))),
+            None => Err(galat("tts.setProvider: provider wajib ada")),
+        },
         "tts.setPersona" => tts_ubah(ctx, None, None,
             str_param(params, "persona").map(String::from)),
         // presence
@@ -2530,14 +2538,28 @@ fn talk_config(ctx: &KonteksProtokol) -> HasilMetode {
 fn talk_catalog(ctx: &KonteksProtokol) -> HasilMetode {
     let config = ctx.registry.config.lock()
         .unwrap_or_else(|e| e.into_inner()).clone();
-    let provider = config.lain.get("talk").and_then(|t| t.get("provider"))
+    let provider_config = config.lain.get("talk").and_then(|t| t.get("provider"))
         .and_then(|v| v.as_str()).map(String::from);
+    let pembuat = PembuatMedia::dari_env();
+    let tersedia = pembuat.tersedia();
+    let mut providers = vec![json!({
+        "id": "openai", "label": "OpenAI",
+        "configured": tersedia, "available": tersedia,
+    })];
+    if let Some(p) = &provider_config {
+        if p != "openai" {
+            // Provider dari config yang tidak punya implementasi di sini:
+            // tampil apa adanya, tidak diklaim bisa dipakai.
+            providers.push(json!({
+                "id": p, "configured": true, "available": false,
+            }));
+        }
+    }
     Ok(json!({
-        "providers": provider.as_ref().map(|p| vec![json!({
-            "id": p, "configured": true,
-        })]).unwrap_or_default(),
-        "defaultProvider": provider,
-        "available": false,
+        "providers": providers,
+        "defaultProvider": provider_config
+            .or_else(|| tersedia.then(|| "openai".to_string())),
+        "available": tersedia,
     }))
 }
 
@@ -2565,11 +2587,143 @@ fn talk_voice_set(params: &Value, ctx: &KonteksProtokol) -> HasilMetode {
 fn tts_status(ctx: &KonteksProtokol) -> HasilMetode {
     let tts = ctx.registry.baca(|dok|
         dok.get("tts").cloned().unwrap_or_else(|| json!({})));
+    // available jujur dari keberadaan kunci env (MONCLAW_MEDIA_API_KEY /
+    // OPENAI_API_KEY) atau endpoint lokal kompatibel-OpenAI; nilai kunci
+    // tidak pernah ikut keluar.
+    let tersedia = PembuatMedia::dari_env().tersedia();
+    let provider = tts.get("provider").cloned()
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| if tersedia { json!("openai") } else { Value::Null });
     Ok(json!({
         "enabled": tts.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
-        "provider": tts.get("provider").cloned().unwrap_or(Value::Null),
+        "provider": provider,
         "persona": tts.get("persona").cloned().unwrap_or(Value::Null),
-        "available": false,
+        "available": tersedia,
+        "configured": tersedia,
+    }))
+}
+
+/// Daftar provider TTS yang benar-benar terimplementasi (satu: OpenAI
+/// Audio Speech lewat PembuatMedia). `configured`/`available` mengikuti
+/// keberadaan kunci env, bukan klaim statis.
+fn tts_providers(pembuat: &PembuatMedia) -> Value {
+    let tersedia = pembuat.tersedia();
+    json!({
+        "providers": [{
+            "id": "openai",
+            "label": "OpenAI",
+            "configured": tersedia,
+            "available": tersedia,
+            "models": ["tts-1", "tts-1-hd"],
+            "voices": ["alloy", "echo", "fable", "onyx", "nova", "shimmer"],
+            "formats": ["mp3", "wav", "opus", "aac", "flac", "pcm"],
+        }],
+        "defaultProvider": if tersedia { json!("openai") } else { Value::Null },
+        "available": tersedia,
+    })
+}
+
+fn mime_audio(format: &str) -> &'static str {
+    match format {
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "opus" => "audio/opus",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        _ => "application/octet-stream",
+    }
+}
+
+/// tts.convert / tts.speak / talk.speak: sintesis lewat PembuatMedia
+/// (POST /audio/speech), audio dikembalikan base64 + format. Tanpa kunci
+/// env -> UNAVAILABLE dengan petunjuk set env, bukan sukses palsu.
+fn tts_bicara(params: &Value, ctx: &KonteksProtokol, metode: &str)
+    -> HasilMetode
+{
+    // Provider terpilih di registry (tts.setProvider) yang bukan openai
+    // tidak punya implementasi: jujur UNAVAILABLE bila params tidak
+    // menyebut provider sendiri.
+    if str_param(params, "provider").is_none() {
+        let terpilih = ctx.registry.baca(|dok|
+            dok.pointer("/tts/provider").and_then(|v| v.as_str())
+                .map(String::from));
+        if let Some(p) = terpilih {
+            if p != "openai" {
+                return Err(tidak_tersedia(format!(
+                    "{metode}: provider TTS \"{p}\" tidak terimplementasi                      di gateway Rust; yang tersedia: openai")));
+            }
+        }
+    }
+    // Suara bawaan talk (talk.voice.set) dipakai talk.speak bila params
+    // tidak menyebut voice/voiceId.
+    let suara_bawaan = if metode == "talk.speak" {
+        ctx.registry.baca(|dok|
+            dok.pointer("/talk/voice").and_then(|v| v.as_str())
+                .map(String::from))
+    } else {
+        None
+    };
+    tts_bicara_dengan(&PembuatMedia::dari_env(), params, metode,
+                      suara_bawaan.as_deref())
+}
+
+/// Inti tts_bicara dengan pembuat suntikan (uji server tiruan).
+fn tts_bicara_dengan(pembuat: &PembuatMedia, params: &Value, metode: &str,
+                     suara_bawaan: Option<&str>) -> HasilMetode {
+    let teks = str_param(params, "text")
+        .or_else(|| str_param(params, "input"))
+        .ok_or_else(|| galat(format!("{metode}: text wajib ada")))?;
+    if let Some(p) = str_param(params, "provider") {
+        if p != "openai" && p != "openai-compatible" {
+            return Err(galat(format!(
+                "{metode}: provider \"{p}\" tidak terdaftar; \
+                 yang tersedia: openai")));
+        }
+    }
+    let format_mentah = str_param(params, "outputFormat")
+        .or_else(|| str_param(params, "format"))
+        .or_else(|| str_param(params, "responseFormat"))
+        .unwrap_or("mp3")
+        .to_ascii_lowercase();
+    let format = match format_mentah.as_str() {
+        "mp3" | "audio/mpeg" => "mp3",
+        "wav" | "audio/wav" | "audio/x-wav" => "wav",
+        "opus" | "ogg" | "audio/opus" | "audio/ogg" => "opus",
+        "aac" | "audio/aac" => "aac",
+        "flac" | "audio/flac" => "flac",
+        "pcm" => "pcm",
+        lain => return Err(galat(format!(
+            "{metode}: format \"{lain}\" tidak didukung; \
+             gunakan mp3, wav, opus, aac, flac, atau pcm"))),
+    };
+    let model = str_param(params, "modelId")
+        .or_else(|| str_param(params, "model"))
+        .unwrap_or("tts-1");
+    let suara = str_param(params, "voiceId")
+        .or_else(|| str_param(params, "voice"))
+        .or(suara_bawaan)
+        .unwrap_or("alloy");
+    if !pembuat.tersedia() {
+        return Err(tidak_tersedia(format!(
+            "{metode}: TTS belum tersedia, API key belum diatur. \
+             Set OPENAI_API_KEY (atau MONCLAW_MEDIA_API_KEY), \
+             atau MONCLAW_MEDIA_BASE_URL ke server lokal \
+             kompatibel-OpenAI.")));
+    }
+    let byte = pembuat.buat_suara(teks, model, suara, format)
+        .map_err(tidak_tersedia)?;
+    Ok(json!({
+        "ok": true,
+        "audioBase64": base64_enkode(&byte),
+        "provider": "openai",
+        "outputFormat": format,
+        "format": format,
+        "mimeType": mime_audio(format),
+        "fileExtension": format,
+        "voiceCompatible": format == "opus",
+        "bytes": byte.len(),
+        "model": model,
+        "voice": suara,
     }))
 }
 
@@ -3167,10 +3321,30 @@ mod tests {
         let mode = panggil(&mut op, &ctx, &frames, "tk3", "talk.mode",
             json!({}));
         assert_eq!(mode["payload"]["enabled"], true);
-        let bicara = panggil(&mut op, &ctx, &frames, "tk4", "talk.speak",
-            json!({"text": "halo"}));
-        assert_eq!(bicara["ok"], false);
-        assert_eq!(bicara["error"]["code"], "UNAVAILABLE");
+        // talk.speak: tanpa kunci env jujur UNAVAILABLE; dengan kunci
+        // jangan panggil API sungguhan dari uji (sukses dibuktikan uji
+        // server tiruan tts_bicara_server_tiruan_dan_tanpa_kunci).
+        let kunci_env = ["MONCLAW_MEDIA_API_KEY", "OPENAI_API_KEY"].iter()
+            .any(|k| std::env::var(k).map(|v| !v.trim().is_empty())
+                .unwrap_or(false));
+        let base_lokal = ["MONCLAW_MEDIA_BASE_URL", "OPENAI_BASE_URL"].iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .any(|v| v.contains("://127.0.0.1") || v.contains("://localhost"));
+        let tts_tersedia = kunci_env || base_lokal;
+        if !tts_tersedia {
+            let bicara = panggil(&mut op, &ctx, &frames, "tk4", "talk.speak",
+                json!({"text": "halo"}));
+            assert_eq!(bicara["ok"], false);
+            assert_eq!(bicara["error"]["code"], "UNAVAILABLE");
+            assert!(bicara["error"]["message"].as_str().unwrap()
+                .contains("OPENAI_API_KEY"), "{bicara}");
+        }
+        let providers = panggil(&mut op, &ctx, &frames, "tk4b",
+            "tts.providers", json!({}));
+        assert_eq!(providers["payload"]["providers"][0]["id"], "openai");
+        assert_eq!(providers["payload"]["providers"][0]["available"],
+                   tts_tersedia);
+        assert_eq!(providers["payload"]["available"], tts_tersedia);
         let tools = panggil(&mut op, &ctx, &frames, "tl1", "tools.catalog",
             json!({}));
         assert!(tools["payload"]["tools"].as_array().unwrap().len() >= 6);
@@ -3185,7 +3359,7 @@ mod tests {
         let tts = panggil(&mut op, &ctx, &frames, "tk7", "tts.enable",
             json!({}));
         assert_eq!(tts["payload"]["enabled"], true);
-        assert_eq!(tts["payload"]["available"], false);
+        assert_eq!(tts["payload"]["available"], tts_tersedia);
         // sessions.send mengalirkan event chat final seperti chat.send.
         let kirim = panggil(&mut op, &ctx, &frames, "s6", "sessions.send",
             json!({"key": "agent:main:main", "message": "halo sesi",
@@ -3243,6 +3417,109 @@ mod tests {
             json!({"setupId": kode["payload"]["setupId"]}));
         assert_eq!(status["payload"]["completion"]["deviceId"], node_id.as_str());
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+
+    #[test]
+    fn tts_bicara_server_tiruan_dan_tanpa_kunci() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        // Server TTS tiruan: tiga permintaan POST /v1/audio/speech
+        // (tts.convert, tts.speak, talk.speak).
+        let pendengar = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = pendengar.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<(String, Value)>();
+        std::thread::spawn(move || {
+          for _ in 0..3 {
+            let (stream, _) = pendengar.accept().unwrap();
+            let mut baca = BufReader::new(stream.try_clone().unwrap());
+            let mut tulis = stream;
+            let mut baris_pertama = String::new();
+            baca.read_line(&mut baris_pertama).unwrap();
+            let jalur = baris_pertama.split_whitespace().nth(1)
+                .unwrap_or("").to_string();
+            let mut panjang = 0usize;
+            loop {
+                let mut baris = String::new();
+                if baca.read_line(&mut baris).unwrap_or(0) == 0
+                    || baris == "\r\n" { break; }
+                if let Some((k, v)) = baris.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        panjang = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut badan = vec![0u8; panjang];
+            baca.read_exact(&mut badan).unwrap();
+            let _ = tx.send((jalur,
+                serde_json::from_slice(&badan).unwrap_or(Value::Null)));
+            let audio = b"ID3-audio-gateway";
+            let kepala = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                audio.len());
+            let _ = tulis.write_all(kepala.as_bytes());
+            let _ = tulis.write_all(audio);
+          }
+        });
+        let pembuat = PembuatMedia::baru(
+            format!("http://127.0.0.1:{port}/v1"),
+            Some("kunci-tts-uji".into()));
+        for metode in ["tts.convert", "tts.speak", "talk.speak"] {
+            let hasil = tts_bicara_dengan(&pembuat,
+                &json!({"text": "halo dunia", "voiceId": "nova",
+                        "outputFormat": "mp3"}),
+                metode, None).unwrap();
+            assert_eq!(hasil["provider"], "openai");
+            assert_eq!(hasil["format"], "mp3");
+            assert_eq!(hasil["outputFormat"], "mp3");
+            assert_eq!(hasil["mimeType"], "audio/mpeg");
+            assert_eq!(hasil["audioBase64"],
+                       base64_enkode(b"ID3-audio-gateway"));
+            assert!(!hasil.to_string().contains("kunci-tts-uji"),
+                    "kunci bocor ke respons: {hasil}");
+        }
+        for _ in 0..3 {
+            let (jalur, badan) =
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(jalur, "/v1/audio/speech");
+            assert_eq!(badan["input"], "halo dunia");
+            assert_eq!(badan["voice"], "nova");
+            assert_eq!(badan["response_format"], "mp3");
+        }
+
+        // providers/status jujur: dengan kunci available, tanpa tidak,
+        // dan nilai kunci tidak pernah muncul.
+        let dengan = tts_providers(&pembuat);
+        assert_eq!(dengan["providers"][0]["available"], true);
+        assert_eq!(dengan["defaultProvider"], "openai");
+        assert!(!dengan.to_string().contains("kunci-tts-uji"));
+
+        // Tanpa kunci + endpoint publik: UNAVAILABLE jujur, sebelum jaringan.
+        let tanpa = PembuatMedia::baru("https://api.openai.com/v1", None);
+        for metode in ["tts.convert", "tts.speak", "talk.speak"] {
+            let galat = tts_bicara_dengan(&tanpa,
+                &json!({"text": "halo"}), metode, None).unwrap_err();
+            assert_eq!(galat.kode, "UNAVAILABLE", "{metode}");
+            assert!(galat.pesan.contains("OPENAI_API_KEY"),
+                    "{metode}: {}", galat.pesan);
+        }
+        let tanpa_providers = tts_providers(&tanpa);
+        assert_eq!(tanpa_providers["providers"][0]["id"], "openai");
+        assert_eq!(tanpa_providers["providers"][0]["available"], false);
+        assert_eq!(tanpa_providers["providers"][0]["configured"], false);
+        assert_eq!(tanpa_providers["available"], false);
+        assert!(tanpa_providers["defaultProvider"].is_null());
+
+        // Validasi params: text kosong, provider asing, format asing.
+        assert_eq!(tts_bicara_dengan(&pembuat, &json!({}),
+            "tts.convert", None).unwrap_err().kode, "INVALID_REQUEST");
+        assert_eq!(tts_bicara_dengan(&pembuat,
+            &json!({"text": "halo", "provider": "elevenlabs"}),
+            "tts.convert", None).unwrap_err().kode, "INVALID_REQUEST");
+        assert_eq!(tts_bicara_dengan(&pembuat,
+            &json!({"text": "halo", "outputFormat": "ogg-vorbis-aneh"}),
+            "tts.speak", None).unwrap_err().kode, "INVALID_REQUEST");
     }
 
     #[test]

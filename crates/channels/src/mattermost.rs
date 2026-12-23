@@ -154,6 +154,8 @@ pub fn urai_webhook_mattermost(badan: &[u8]) -> Hasil<PesanMasuk> {
         chat_id,
         teks,
         id,
+
+        lampiran: Vec::new(),
     })
 }
 

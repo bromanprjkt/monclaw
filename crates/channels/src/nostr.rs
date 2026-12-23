@@ -247,6 +247,8 @@ pub fn urai_event_nostr(event: &Value, rahasia_kita: Option<&[u8; 32]>) -> Hasil
         pengirim,
         teks,
         id: event.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+
+        lampiran: Vec::new(),
     }))
 }
 

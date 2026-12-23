@@ -3100,6 +3100,21 @@ fn tools_invoke(params: &Value, ctx: &KonteksProtokol) -> HasilMetode {
                 jalankan_perintah(&workspace, &argv, timeout)?;
             json!({"exitCode": kode, "stdout": stdout, "stderr": stderr})
         }
+        // edit/apply_patch: delegasi ke tool crate tools yang sama
+        // dengan yang dipakai agen (guard unik/traversal/symlink di sana).
+        "edit" | "apply_patch" => {
+            let registri = monclaw_tools::RegistriTool::bawaan();
+            let konteks = monclaw_tools::KonteksTool {
+                workspace: workspace.clone(),
+                exec_enabled: false,
+                exec_timeout_secs: 5,
+            };
+            let keluar = registri.jalankan(&nama, &args, &konteks);
+            if let Some(galat_teks) = keluar.strip_prefix("Error: ") {
+                return Err(galat(galat_teks.to_string()));
+            }
+            json!({"output": keluar})
+        }
         "media_info" => {
             let path = wajib_any(&args, &["path", "file"], "tools.invoke")?;
             let jalur = di_workspace(ctx, &path, "tools.invoke")?;
@@ -4278,10 +4293,32 @@ mod tests {
                    "args": {"command": "echo dari-exec"}})).unwrap();
         assert!(exec["result"]["stdout"].as_str().unwrap()
             .contains("dari-exec"));
+        // tools.invoke edit (unik) + apply_patch (buat berkas).
+        let edit = panggil(&ctx, &mut sesi, "tools.invoke",
+            json!({"tool": "edit",
+                   "args": {"path": "catatan.txt",
+                            "oldText": "isi catatan",
+                            "newText": "isi baru"}})).unwrap();
+        assert!(edit["result"]["output"].as_str().unwrap()
+            .contains("Teredit"), "{edit}");
+        let patch = panggil(&ctx, &mut sesi, "tools.invoke",
+            json!({"tool": "apply_patch",
+                   "args": {"patch": "--- /dev/null\n+++ b/dari-patch.txt\n\
+                                      @@ -0,0 +1 @@\n+halo patch\n"}}))
+            .unwrap();
+        assert!(patch["result"]["output"].as_str().unwrap()
+            .contains("create dari-patch.txt"), "{patch}");
+        assert_eq!(std::fs::read_to_string(
+            state.join("workspace/dari-patch.txt")).unwrap(),
+            "halo patch\n");
         // Traversal ditolak.
         assert!(panggil(&ctx, &mut sesi, "tools.invoke",
             json!({"tool": "read", "args": {"path": "../rahasia"}}))
             .is_err());
+        assert!(panggil(&ctx, &mut sesi, "tools.invoke",
+            json!({"tool": "edit",
+                   "args": {"path": "../rahasia", "oldText": "a",
+                            "newText": "b"}})).is_err());
         // UNAVAILABLE jujur, bukan sukses palsu.
         for m in ["talk.client.say", "secrets.store.set",
                   "sessions.github.publish", "desktop.observe",

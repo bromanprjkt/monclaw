@@ -197,6 +197,8 @@ pub fn urai_event_x(v: &Value) -> Hasil<Option<PesanMasuk>> {
                 pengirim,
                 teks: teks.to_string(),
                 id: event.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+                lampiran: Vec::new(),
             }));
         }
         return Ok(None);
@@ -222,6 +224,8 @@ pub fn urai_event_x(v: &Value) -> Hasil<Option<PesanMasuk>> {
                 pengirim,
                 teks: teks.to_string(),
                 id: tweet.get("id_str").and_then(Value::as_str).unwrap_or_default().to_string(),
+
+                lampiran: Vec::new(),
             }));
         }
     }

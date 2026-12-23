@@ -313,6 +313,7 @@ mod tests {
             chat_id: "99".into(),
             teks: teks.into(),
             id: "1".into(),
+            lampiran: Vec::new(),
         };
         let jawab = |teks: &str| {
             tangani_perintah_bot(&pesan(teks), &config, &state)

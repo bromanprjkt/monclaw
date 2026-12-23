@@ -177,6 +177,8 @@ pub fn urai_payload_webhook(v: &Value) -> Hasil<PesanMasuk> {
         chat_id: ambil(&["chat_id", "channel", "tujuan"]).unwrap_or_default(),
         teks,
         id: v.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+        lampiran: Vec::new(),
     })
 }
 

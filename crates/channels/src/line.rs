@@ -207,6 +207,8 @@ pub fn urai_webhook_line(v: &Value) -> Hasil<Vec<PesanMasuk>> {
                 .get("id")
                 .and_then(crate::id_ke_string)
                 .unwrap_or_default(),
+
+            lampiran: Vec::new(),
         });
     }
     Ok(hasil)

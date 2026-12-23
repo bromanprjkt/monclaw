@@ -535,6 +535,7 @@ dependencies = [
  "monclaw-agent",
  "monclaw-channels",
  "monclaw-core",
+ "monclaw-tools",
  "serde",
  "serde_json",
 ]

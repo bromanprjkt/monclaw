@@ -132,6 +132,8 @@ pub fn urai_webhook_msteams(v: &Value) -> Hasil<PesanMasuk> {
             .to_string(),
         teks: teks.to_string(),
         id: v.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+        lampiran: Vec::new(),
     })
 }
 
@@ -290,6 +292,8 @@ pub fn urai_webhook_nextcloud_talk(v: &Value) -> Hasil<Option<PesanMasuk>> {
             .to_string(),
         teks,
         id: object.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+        lampiran: Vec::new(),
     }))
 }
 
@@ -408,6 +412,8 @@ pub fn urai_webhook_synology_chat(badan: &[u8]) -> Hasil<PesanMasuk> {
         chat_id: ambil("channel_id"),
         teks,
         id: ambil("post_id"),
+
+        lampiran: Vec::new(),
     })
 }
 
@@ -575,6 +581,8 @@ pub fn urai_event_twitch(v: &Value) -> Hasil<PeristiwaTwitch> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+
+        lampiran: Vec::new(),
     }))
 }
 
@@ -678,6 +686,8 @@ pub fn urai_webhook_zalo(v: &Value) -> Hasil<Option<PesanMasuk>> {
             .and_then(|m| m.get("msg_id"))
             .and_then(id_ke_string)
             .unwrap_or_default(),
+
+        lampiran: Vec::new(),
     }))
 }
 
@@ -789,6 +799,8 @@ pub fn urai_webhook_sms(badan: &[u8]) -> Hasil<PesanMasuk> {
         pengirim,
         teks,
         id: ambil("MessageSid"),
+
+        lampiran: Vec::new(),
     })
 }
 

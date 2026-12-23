@@ -248,6 +248,8 @@ pub fn urai_event_feishu(v: &Value, verification_token: Option<&str>) -> Hasil<P
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+
+        lampiran: Vec::new(),
     }))
 }
 

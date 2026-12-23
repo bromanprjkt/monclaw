@@ -218,6 +218,8 @@ pub fn urai_event_clickclack(event: &Value) -> Hasil<Option<PesanMasuk>> {
         chat_id,
         teks: teks.to_string(),
         id: message.get("id").and_then(id_ke_string).unwrap_or_default(),
+
+        lampiran: Vec::new(),
     }))
 }
 

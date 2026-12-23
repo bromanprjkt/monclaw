@@ -38,7 +38,7 @@ Semua perubahan penting MonClaw dicatat di berkas ini.
   `MEMORY.md`, `HEARTBEAT.md`); prompt sistem disusun darinya sehingga
   agen menjawab natural, bukan membuka dengan daftar kemampuan/status.
   Markdown dirender per kanal: HTML ter-escape di Telegram, markdown
-  apa adanya di Discord, ANSI di TUI.
+  tanpa konversi di Discord, ANSI di TUI.
 - **Plugin dan skills** — plugin native berbasis manifest JSON, plugin
   JavaScript/TypeScript melalui shim RPC, skills berbasis `SKILL.md`,
   katalog 198 ekstensi bundled, dan `monclaw plugins discover` dengan
@@ -68,6 +68,20 @@ Semua perubahan penting MonClaw dicatat di berkas ini.
 - **CLI lanjutan** — `plugins|skills install|update`, `agents
   add|bind|team`, `nodes|devices|pair|qr`, `acp|infer|capability`,
   `templates|database|storage|hooks|secrets|audit|triage`.
+
+- **Media kanal** — Telegram, Discord, dan WhatsApp menerima lampiran
+  foto/suara/audio/dokumen/video (caption diteruskan ke agen) dan
+  mengirim berkas media; reaksi, sunting, dan hapus pesan tersedia
+  pada kanal yang mendukungnya melalui `monclaw message`.
+- **Tool `edit` dan `apply_patch`** — penggantian teks persis dengan
+  guard keunikan dan patch unified multi-berkas di dalam workspace.
+- **TTS gateway** — `tts.convert`, `tts.speak`, dan `talk.speak`
+  mensintesis suara melalui provider yang terkonfigurasi.
+- **Control UI tertanam** — gateway menyajikan antarmuka web dari
+  binary bila direktori UI eksternal tidak tersedia; direktori
+  `control-ui/` di samping binary tetap didukung.
+- **CLI** — `logs`, `security audit`, `uninstall`, serta
+  `sessions show|delete|export`.
 
 ### Diperbaiki
 

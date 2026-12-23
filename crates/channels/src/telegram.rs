@@ -2,8 +2,9 @@
 //! Token dari variabel TELEGRAM_BOT_TOKEN (dari @BotFather).
 
 use crate::{
-    agen, env_opsional, env_wajib, id_ke_string, pastikan_teks, pastikan_token, samarkan,
-    tangani_respons, Kanal, PesanMasuk,
+    agen, baca_berkas_media, boundary_multipart, buat_multipart, env_opsional, env_wajib,
+    id_ke_string, jenis_media_dari_mime, pastikan_teks, pastikan_token, samarkan, tangani_respons,
+    JenisMedia, Kanal, Lampiran, PesanMasuk,
 };
 use monclaw_core::Hasil;
 use serde_json::{json, Value};
@@ -11,6 +12,8 @@ use std::fmt;
 
 const LAYANAN: &str = "Telegram";
 const BATAS_TEKS: usize = 4096;
+/// Batas caption media Bot API.
+const BATAS_CAPTION: usize = 1024;
 
 #[derive(Clone)]
 pub struct Telegram {
@@ -54,7 +57,7 @@ impl Telegram {
         format!("{}/bot{}/{}", self.base_url, self.token, metode)
     }
 
-    /// Ambil pesan masuk lewat getUpdates (polling, tanpa long-poll).
+    /// Ambil pesan masuk (teks + media) lewat getUpdates (polling, tanpa long-poll).
     /// Kembalikan pesan teks beserta offset berikutnya untuk panggilan
     /// selanjutnya, supaya update yang sama tidak dibaca dua kali.
     /// Catatan: getUpdates tidak jalan bila webhook bot sedang aktif.
@@ -69,6 +72,15 @@ impl Telegram {
         let v = tangani_respons(LAYANAN, req.call(), Some(&self.token))?;
         Ok((urai_pembaruan_telegram(&v)?, offset_berikutnya_telegram(&v)))
     }
+    /// POST JSON ke satu metode Bot API, kembalikan amplop mentahnya.
+    fn panggil_json(&self, metode: &str, payload: Value) -> Hasil<Value> {
+        tangani_respons(
+            LAYANAN,
+            agen(&self.url(metode)).post(&self.url(metode)).send_json(payload),
+            Some(&self.token),
+        )
+    }
+
     /// Tampilkan status "sedang mengetik" di chat (sendChatAction
     /// action=typing). Telegram menampilkannya ~5 detik atau sampai
     /// pesan berikutnya terkirim; panggil ulang berkala selama agen
@@ -203,6 +215,70 @@ impl Kanal for Telegram {
         )?;
         urai_get_me_telegram(&v)
     }
+
+    /// Kirim berkas lokal: gambar→sendPhoto, ogg/opus→sendVoice,
+    /// audio→sendAudio, video→sendVideo, sisanya→sendDocument.
+    /// Caption maks 1024 karakter (batas Bot API).
+    fn kirim_media(
+        &self,
+        tujuan: &str,
+        path: &std::path::Path,
+        caption: Option<&str>,
+    ) -> Hasil<String> {
+        let (nama, isi, mime) = baca_berkas_media(LAYANAN, path)?;
+        let (metode, content_type, badan) = buat_multipart_media_telegram(
+            tujuan,
+            &nama,
+            mime,
+            &isi,
+            caption,
+            &boundary_multipart(),
+        )?;
+        let v = tangani_respons(
+            LAYANAN,
+            agen(&self.url(metode))
+                .post(&self.url(metode))
+                .set("Content-Type", &content_type)
+                .send_bytes(&badan),
+            Some(&self.token),
+        )?;
+        urai_kirim_telegram(&v)
+    }
+
+    /// setMessageReaction; emoji kosong mencabut reaksi bot.
+    fn reaksi(&self, tujuan: &str, id_pesan: &str, emoji: &str) -> Hasil<()> {
+        let payload = buat_payload_reaksi_telegram(tujuan, id_pesan, emoji)?;
+        let v = self.panggil_json("setMessageReaction", payload)?;
+        hasil_telegram(&v).map(|_| ())
+    }
+
+    /// editMessageText (markdown→HTML seperti `kirim`); bila pesan
+    /// asalnya media bercaption, jatuh ke editMessageCaption.
+    fn sunting(&self, tujuan: &str, id_pesan: &str, teks_baru: &str) -> Hasil<()> {
+        let html = crate::format::markdown_ke_html_telegram(teks_baru);
+        let payload = buat_payload_sunting_telegram(tujuan, id_pesan, &html)?;
+        match self.panggil_json("editMessageText", payload) {
+            Ok(v) => hasil_telegram(&v).map(|_| ()),
+            Err(e) if e.contains("message is not modified") => Ok(()),
+            Err(e) if e.contains("no text in the message to edit") => {
+                let payload = buat_payload_sunting_caption_telegram(tujuan, id_pesan, &html)?;
+                match self.panggil_json("editMessageCaption", payload) {
+                    Ok(v) => hasil_telegram(&v).map(|_| ()),
+                    Err(e2) if e2.contains("message is not modified") => Ok(()),
+                    Err(e2) => Err(e2),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// deleteMessage (bot hanya bisa menghapus pesan sendiri / di
+    /// grup tempat ia admin; penolakan Telegram diteruskan jujur).
+    fn hapus(&self, tujuan: &str, id_pesan: &str) -> Hasil<()> {
+        let payload = buat_payload_hapus_telegram(tujuan, id_pesan)?;
+        let v = self.panggil_json("deleteMessage", payload)?;
+        hasil_telegram(&v).map(|_| ())
+    }
 }
 
 // ---------- Fungsi murni (tanpa jaringan) ----------
@@ -277,6 +353,97 @@ pub fn buat_payload_sunting_telegram(
         "chat_id": nilai_chat_id_telegram(chat_id)?,
         "message_id": message_id,
         "text": html,
+        "parse_mode": "HTML",
+    }))
+}
+
+fn nilai_message_id_telegram(message_id: &str) -> Hasil<i64> {
+    message_id
+        .trim()
+        .parse()
+        .map_err(|_| format!("message_id Telegram tidak valid: {message_id:?}."))
+}
+
+/// Metode Bot API + nama field berkas untuk satu jenis media.
+pub fn metode_media_telegram(jenis: JenisMedia) -> (&'static str, &'static str) {
+    match jenis {
+        JenisMedia::Gambar => ("sendPhoto", "photo"),
+        JenisMedia::Suara => ("sendVoice", "voice"),
+        JenisMedia::Audio => ("sendAudio", "audio"),
+        JenisMedia::Video => ("sendVideo", "video"),
+        JenisMedia::Dokumen => ("sendDocument", "document"),
+    }
+}
+
+/// Badan multipart kirim media Telegram (murni): field chat_id,
+/// caption opsional, lalu berkasnya. Kembalikan (metode, content_type,
+/// badan). Caption >1024 karakter ditolak sebelum jaringan disentuh.
+pub fn buat_multipart_media_telegram(
+    chat_id: &str,
+    nama_berkas: &str,
+    mime: &str,
+    isi: &[u8],
+    caption: Option<&str>,
+    boundary: &str,
+) -> Hasil<(&'static str, String, Vec<u8>)> {
+    // Validasi bentuk chat_id; di multipart ia dikirim sebagai teks.
+    let _ = nilai_chat_id_telegram(chat_id)?;
+    if let Some(c) = caption {
+        if c.chars().count() > BATAS_CAPTION {
+            return Err(format!(
+                "Caption media Telegram terlalu panjang: {} karakter, batasnya {BATAS_CAPTION}.",
+                c.chars().count()
+            ));
+        }
+    }
+    let (metode, field) = metode_media_telegram(jenis_media_dari_mime(mime));
+    let mut field_teks: Vec<(&str, &str)> = vec![("chat_id", chat_id.trim())];
+    if let Some(c) = caption.filter(|c| !c.is_empty()) {
+        field_teks.push(("caption", c));
+    }
+    let (content_type, badan) =
+        buat_multipart(boundary, &field_teks, field, nama_berkas, mime, isi);
+    Ok((metode, content_type, badan))
+}
+
+/// Payload setMessageReaction. Emoji kosong = cabut reaksi bot
+/// (reaction: []), sesuai Bot API.
+pub fn buat_payload_reaksi_telegram(
+    chat_id: &str,
+    message_id: &str,
+    emoji: &str,
+) -> Hasil<Value> {
+    let reaksi = if emoji.trim().is_empty() {
+        json!([])
+    } else {
+        json!([{ "type": "emoji", "emoji": emoji.trim() }])
+    };
+    Ok(json!({
+        "chat_id": nilai_chat_id_telegram(chat_id)?,
+        "message_id": nilai_message_id_telegram(message_id)?,
+        "reaction": reaksi,
+    }))
+}
+
+/// Payload deleteMessage.
+pub fn buat_payload_hapus_telegram(chat_id: &str, message_id: &str) -> Hasil<Value> {
+    Ok(json!({
+        "chat_id": nilai_chat_id_telegram(chat_id)?,
+        "message_id": nilai_message_id_telegram(message_id)?,
+    }))
+}
+
+/// Payload editMessageCaption untuk menyunting caption media.
+pub fn buat_payload_sunting_caption_telegram(
+    chat_id: &str,
+    message_id: &str,
+    html: &str,
+) -> Hasil<Value> {
+    pastikan_teks(LAYANAN, html, BATAS_CAPTION)?;
+    Ok(json!({
+        "chat_id": nilai_chat_id_telegram(chat_id)?,
+        "message_id": nilai_message_id_telegram(message_id)?,
+        "caption": html,
         "parse_mode": "HTML",
     }))
 }
@@ -403,8 +570,54 @@ pub fn urai_kirim_telegram(v: &Value) -> Hasil<String> {
         })
 }
 
-/// Urai respons getUpdates menjadi pesan teks. Update tanpa teks
-/// (foto, stiker, callback, dll.) dan tanpa chat dilewati.
+/// Lampiran media dari satu pesan Telegram: photo (ukuran terbesar),
+/// voice, audio, document, video, animation. `id` = file_id untuk
+/// getFile; caption pesan ditempelkan ke tiap lampiran.
+pub fn lampiran_telegram(pesan: &Value) -> Vec<Lampiran> {
+    let caption = pesan
+        .get("caption")
+        .and_then(|x| x.as_str())
+        .filter(|c| !c.is_empty())
+        .map(|c| c.to_string());
+    let buat = |jenis: &str, objek: &Value| Lampiran {
+        jenis: jenis.to_string(),
+        id: objek.get("file_id").and_then(id_ke_string),
+        url: None,
+        nama_berkas: objek
+            .get("file_name")
+            .and_then(|x| x.as_str())
+            .map(|n| n.to_string()),
+        mime: objek
+            .get("mime_type")
+            .and_then(|x| x.as_str())
+            .map(|m| m.to_string()),
+        ukuran: objek.get("file_size").and_then(|x| x.as_u64()),
+        caption: caption.clone(),
+    };
+    let mut hasil = Vec::new();
+    if let Some(foto) = pesan.get("photo").and_then(|x| x.as_array()) {
+        // Telegram mengirim beberapa ukuran; ambil yang terbesar.
+        if let Some(terbesar) = foto
+            .iter()
+            .max_by_key(|f| f.get("file_size").and_then(|x| x.as_u64()).unwrap_or(0))
+        {
+            hasil.push(buat("photo", terbesar));
+        }
+    }
+    for jenis in ["voice", "audio", "document", "video", "animation"] {
+        if let Some(objek) = pesan.get(jenis) {
+            if objek.is_object() {
+                hasil.push(buat(jenis, objek));
+            }
+        }
+    }
+    hasil
+}
+
+/// Urai respons getUpdates menjadi pesan masuk: teks, atau media
+/// (photo/voice/audio/document/video) dengan caption sebagai `teks`
+/// dan file_id di `lampiran`. Update tanpa teks/media (stiker,
+/// callback, dll.) dan tanpa chat dilewati.
 pub fn urai_pembaruan_telegram(v: &Value) -> Hasil<Vec<PesanMasuk>> {
     let daftar = hasil_telegram(v)?
         .as_array()
@@ -415,10 +628,21 @@ pub fn urai_pembaruan_telegram(v: &Value) -> Hasil<Vec<PesanMasuk>> {
             Some(p) => p,
             None => continue,
         };
-        let teks = match pesan.get("text").and_then(|x| x.as_str()) {
-            Some(t) if !t.is_empty() => t,
-            _ => continue,
-        };
+        let lampiran = lampiran_telegram(pesan);
+        let teks = pesan
+            .get("text")
+            .and_then(|x| x.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                pesan
+                    .get("caption")
+                    .and_then(|x| x.as_str())
+                    .filter(|t| !t.is_empty())
+            })
+            .unwrap_or("");
+        if teks.is_empty() && lampiran.is_empty() {
+            continue;
+        }
         let chat_id = match pesan.get("chat").and_then(|c| c.get("id")).and_then(id_ke_string) {
             Some(id) => id,
             None => continue,
@@ -433,6 +657,7 @@ pub fn urai_pembaruan_telegram(v: &Value) -> Hasil<Vec<PesanMasuk>> {
                 .get("message_id")
                 .and_then(id_ke_string)
                 .unwrap_or_default(),
+            lampiran,
         });
     }
     Ok(hasil)
@@ -892,7 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn urai_pembaruan_lewati_non_teks() {
+    fn urai_pembaruan_teks_dan_foto_lewati_callback() {
         let v = json!({"ok": true, "result": [
             {"update_id": 10, "message": {"message_id": 1, "text": "halo mon",
                 "from": {"id": 99, "first_name": "Emman", "username": "emman"},
@@ -905,7 +1130,7 @@ mod tests {
             {"update_id": 13, "callback_query": {"id": "abc"}}
         ]});
         let pesan = urai_pembaruan_telegram(&v).unwrap();
-        assert_eq!(pesan.len(), 2);
+        assert_eq!(pesan.len(), 3);
         assert_eq!(
             pesan[0],
             PesanMasuk {
@@ -914,10 +1139,16 @@ mod tests {
                 chat_id: "99".into(),
                 teks: "halo mon".into(),
                 id: "1".into(),
+                lampiran: Vec::new(),
             }
         );
-        assert_eq!(pesan[1].pengirim, "Kanal Saya");
-        assert_eq!(pesan[1].chat_id, "-1001");
+        // Foto tanpa caption tetap masuk sebagai lampiran.
+        assert_eq!(pesan[1].teks, "");
+        assert_eq!(pesan[1].lampiran.len(), 1);
+        assert_eq!(pesan[1].lampiran[0].jenis, "photo");
+        assert_eq!(pesan[1].lampiran[0].id.as_deref(), Some("x"));
+        assert_eq!(pesan[2].pengirim, "Kanal Saya");
+        assert_eq!(pesan[2].chat_id, "-1001");
         assert_eq!(offset_berikutnya_telegram(&v), Some(14));
         assert_eq!(offset_berikutnya_telegram(&json!({"ok": true, "result": []})), None);
         assert!(urai_pembaruan_telegram(&json!({"ok": false, "description": "Conflict"})).is_err());
@@ -1157,6 +1388,134 @@ mod tests {
         assert!(petunjuk_galat_telegram(409).contains("webhook"));
         let galat = json!({"ok": false, "error_code": 409, "description": "Conflict: terminated by other getUpdates request"});
         assert!(urai_get_me_telegram(&galat).unwrap_err().contains("instance lain"));
+    }
+
+    #[test]
+    fn urai_media_masuk_caption_dan_file_id() {
+        let v = json!({"ok": true, "result": [
+            {"update_id": 1, "message": {"message_id": 10, "caption": "lihat ini",
+                "photo": [
+                    {"file_id": "kecil", "file_size": 100, "width": 90, "height": 90},
+                    {"file_id": "besar", "file_size": 5000, "width": 800, "height": 600}],
+                "from": {"id": 99, "username": "emman"}, "chat": {"id": 99}}},
+            {"update_id": 2, "message": {"message_id": 11,
+                "voice": {"file_id": "suara1", "mime_type": "audio/ogg", "file_size": 1234, "duration": 3},
+                "from": {"id": 99}, "chat": {"id": 99}}},
+            {"update_id": 3, "message": {"message_id": 12, "caption": "lagu",
+                "audio": {"file_id": "audio1", "mime_type": "audio/mpeg", "file_name": "lagu.mp3"},
+                "from": {"id": 99}, "chat": {"id": 99}}},
+            {"update_id": 4, "message": {"message_id": 13,
+                "document": {"file_id": "dok1", "mime_type": "application/pdf", "file_name": "laporan.pdf", "file_size": 999},
+                "from": {"id": 99}, "chat": {"id": 99}}},
+            {"update_id": 5, "message": {"message_id": 14, "caption": "klip",
+                "video": {"file_id": "vid1", "mime_type": "video/mp4", "file_name": "klip.mp4"},
+                "from": {"id": 99}, "chat": {"id": 99}}},
+            {"update_id": 6, "message": {"message_id": 15,
+                "sticker": {"file_id": "stiker1"},
+                "from": {"id": 99}, "chat": {"id": 99}}}
+        ]});
+        let pesan = urai_pembaruan_telegram(&v).unwrap();
+        assert_eq!(pesan.len(), 5, "stiker dilewati: {pesan:?}");
+        assert_eq!(pesan[0].teks, "lihat ini", "caption jadi teks");
+        assert_eq!(pesan[0].lampiran[0].jenis, "photo");
+        assert_eq!(pesan[0].lampiran[0].id.as_deref(), Some("besar"), "ukuran terbesar");
+        assert_eq!(pesan[0].lampiran[0].ukuran, Some(5000));
+        assert_eq!(pesan[0].lampiran[0].caption.as_deref(), Some("lihat ini"));
+        assert_eq!(pesan[1].lampiran[0].jenis, "voice");
+        assert_eq!(pesan[1].lampiran[0].mime.as_deref(), Some("audio/ogg"));
+        assert_eq!(pesan[2].lampiran[0].jenis, "audio");
+        assert_eq!(pesan[2].lampiran[0].nama_berkas.as_deref(), Some("lagu.mp3"));
+        assert_eq!(pesan[3].lampiran[0].jenis, "document");
+        assert_eq!(pesan[3].lampiran[0].nama_berkas.as_deref(), Some("laporan.pdf"));
+        assert_eq!(pesan[4].lampiran[0].jenis, "video");
+        assert_eq!(pesan[4].teks, "klip");
+    }
+
+    #[test]
+    fn multipart_media_dan_payload_reaksi_hapus() {
+        let (metode, ct, badan) = buat_multipart_media_telegram(
+            "99", "foto.png", "image/png", b"PNGDATA", Some("halo"), "BATAS",
+        )
+        .unwrap();
+        assert_eq!(metode, "sendPhoto");
+        assert!(ct.contains("boundary=BATAS"));
+        let teks = String::from_utf8(badan).unwrap();
+        assert!(teks.contains("name=\"chat_id\"\r\n\r\n99\r\n"), "{teks}");
+        assert!(teks.contains("name=\"caption\"\r\n\r\nhalo\r\n"), "{teks}");
+        assert!(teks.contains("name=\"photo\"; filename=\"foto.png\""), "{teks}");
+        assert!(teks.contains("PNGDATA"), "{teks}");
+        // Pemetaan metode per jenis.
+        for (mime, metode, field) in [
+            ("audio/ogg", "sendVoice", "voice"),
+            ("audio/mpeg", "sendAudio", "audio"),
+            ("video/mp4", "sendVideo", "video"),
+            ("application/pdf", "sendDocument", "document"),
+        ] {
+            let (m, _, b) =
+                buat_multipart_media_telegram("@kanal", "x.bin", mime, b"isi", None, "B").unwrap();
+            assert_eq!(m, metode);
+            assert!(String::from_utf8(b).unwrap().contains(&format!("name=\"{field}\"")));
+        }
+        assert!(buat_multipart_media_telegram(
+            "99", "f.png", "image/png", b"x", Some(&"a".repeat(1025)), "B"
+        )
+        .is_err());
+        assert!(buat_multipart_media_telegram("bukan id", "f.png", "image/png", b"x", None, "B").is_err());
+
+        assert_eq!(
+            buat_payload_reaksi_telegram("99", "10", "👍").unwrap(),
+            json!({"chat_id": 99, "message_id": 10,
+                   "reaction": [{"type": "emoji", "emoji": "👍"}]})
+        );
+        assert_eq!(
+            buat_payload_reaksi_telegram("99", "10", "").unwrap()["reaction"],
+            json!([]),
+            "emoji kosong mencabut reaksi"
+        );
+        assert_eq!(
+            buat_payload_hapus_telegram("-1001", "10").unwrap(),
+            json!({"chat_id": -1001, "message_id": 10})
+        );
+        assert!(buat_payload_hapus_telegram("99", "bukan").is_err());
+    }
+
+    #[test]
+    fn kirim_media_reaksi_sunting_hapus_lewat_mock() {
+        let (base, pegangan) = crate::server_mock(4, |permintaan| {
+            if permintaan.contains("/sendPhoto") {
+                (200, r#"{"ok":true,"result":{"message_id":20}}"#.to_string())
+            } else if permintaan.contains("/setMessageReaction")
+                || permintaan.contains("/editMessageText")
+                || permintaan.contains("/deleteMessage")
+            {
+                (200, r#"{"ok":true,"result":true}"#.to_string())
+            } else {
+                (404, r#"{"ok":false,"description":"tidak dikenal"}"#.to_string())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("monclaw-tg-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let berkas = dir.join("foto.png");
+        std::fs::write(&berkas, b"PNGDATA").unwrap();
+        let tg = Telegram::baru("token-uji").unwrap().dengan_base_url(base);
+        assert_eq!(tg.kirim_media("99", &berkas, Some("caption ku")).unwrap(), "20");
+        tg.reaksi("99", "20", "🔥").unwrap();
+        tg.sunting("99", "20", "teks **baru**").unwrap();
+        tg.hapus("99", "20").unwrap();
+        // Berkas tidak ada: galat sebelum jaringan.
+        assert!(tg.kirim_media("99", &dir.join("tidak-ada.png"), None).is_err());
+        let permintaan = pegangan.join().unwrap();
+        assert_eq!(permintaan.len(), 4);
+        assert!(permintaan[0].contains("/sendPhoto"), "{}", permintaan[0]);
+        assert!(permintaan[0].contains("multipart/form-data; boundary="), "{}", permintaan[0]);
+        assert!(permintaan[0].contains("caption ku") && permintaan[0].contains("PNGDATA"), "{}", permintaan[0]);
+        assert!(permintaan[1].contains("/setMessageReaction"), "{}", permintaan[1]);
+        assert!(permintaan[1].contains("🔥"), "{}", permintaan[1]);
+        assert!(permintaan[2].contains("/editMessageText"), "{}", permintaan[2]);
+        assert!(permintaan[2].contains("<b>baru</b>"), "{}", permintaan[2]);
+        assert!(permintaan[3].contains("/deleteMessage"), "{}", permintaan[3]);
+        assert!(permintaan[3].contains(r#""message_id":20"#), "{}", permintaan[3]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
