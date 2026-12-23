@@ -31,19 +31,9 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: zip
     steps:
       - uses: actions/checkout@v5
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config
@@ -57,8 +47,7 @@ jobs:
           key: ${{ matrix.target }}
       - name: Build release binary
         run: cargo build --release --locked -p monclaw-cli --target ${{ matrix.target }}
-      - name: Package (Unix)
-        if: runner.os != 'Windows'
+      - name: Package
         shell: bash
         run: |
           set -euo pipefail
@@ -69,23 +58,7 @@ jobs:
           cp README.md LICENSE staging/
           tar -czf "dist/${NAME}.tar.gz" -C staging .
           cd dist
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
-          else
-            shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
-          fi
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $Tag = "${{ inputs.tag || github.ref_name }}"
-          $Name = "monclaw-$Tag-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force dist, staging | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/monclaw.exe" staging/
-          Copy-Item README.md, LICENSE staging/
-          Compress-Archive -Path staging/* -DestinationPath "dist/$Name.zip"
-          $Hash = (Get-FileHash "dist/$Name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$Hash  $Name.zip" | Set-Content "dist/$Name.zip.sha256"
+          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
