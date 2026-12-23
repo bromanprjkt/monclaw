@@ -72,28 +72,37 @@ Prasyarat: toolchain Rust (edisi 2021).
 
 ```sh
 cargo build --release
-./target/release/monclaw config init
+./target/release/monclaw setup
 ```
 
 ## Memulai
 
-Setelah terpasang, buat konfigurasi awal:
+Setelah terpasang, jalankan wizard penyiapan:
 
 ```sh
-monclaw config init
+monclaw setup
 ```
 
-Perintah `config init` membuat berkas konfigurasi awal di
-`~/.monclaw/monclaw.json`. Atur model pada `agents.model`, misalnya
-`anthropic/claude-sonnet-4-5`, lalu sediakan API key penyedia melalui
-variabel lingkungan:
+Wizard (`monclaw --setup` dan `monclaw onboard` adalah aliasnya)
+memandu pemilihan provider/model, API key, workspace, gateway, dan
+kanal pesan (Telegram/Discord/WhatsApp). Kredensial disimpan di
+`~/.monclaw/.env` (mode 0600) dan dimuat otomatis; berkas konfigurasi
+`~/.monclaw/monclaw.json` hanya menyimpan nama variabel lingkungannya.
+
+Untuk pemasangan tanpa prompt (skrip/CI):
 
 ```sh
-export ANTHROPIC_API_KEY=...
-monclaw agent --stream "halo"
+monclaw onboard --non-interactive --accept-risk \
+  --provider anthropic --model claude-sonnet-4-5 --api-key <key> \
+  --telegram-token <token>
 ```
 
-Untuk mencoba tanpa API key, atur `agents.model` ke `mock/mock`.
+Untuk mencoba tanpa API key, gunakan `--provider mock`.
+
+```sh
+monclaw doctor
+monclaw agent "halo"
+```
 
 Menjalankan gateway beserta Control UI:
 
@@ -109,14 +118,22 @@ Menjalankan daemon (gateway, cron, heartbeat, dan kanal yang
 terkonfigurasi):
 
 ```sh
-export TELEGRAM_BOT_TOKEN=...
 monclaw daemon
+```
+
+Memperbarui ke rilis terbaru:
+
+```sh
+monclaw update --check   # periksa saja
+monclaw update           # unduh, verifikasi checksum, pasang
 ```
 
 ## Perintah CLI
 
 | Perintah | Fungsi |
 | --- | --- |
+| `monclaw setup` / `onboard` / `--setup` | Wizard penyiapan terpandu |
+| `monclaw update [--check]` | Memperbarui dari GitHub Releases |
 | `monclaw agent [--stream] <pesan>` | Menjalankan agen satu kali |
 | `monclaw gateway` | Menjalankan gateway HTTP/WebSocket |
 | `monclaw daemon` | Menjalankan gateway, cron, heartbeat, dan kanal |

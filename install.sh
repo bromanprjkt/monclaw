@@ -57,7 +57,7 @@ install -m 0755 "$tmp/monclaw" "$INSTALL_DIR/monclaw"
 echo "MonClaw ${version} terpasang di $INSTALL_DIR/monclaw"
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *) echo "Tambahkan $INSTALL_DIR ke PATH, lalu jalankan: monclaw config init" ;;
+  *) echo "Tambahkan $INSTALL_DIR ke PATH, lalu jalankan: monclaw setup" ;;
 esac
 "$INSTALL_DIR/monclaw" --help >/dev/null 2>&1 || true
-echo "Mulai dengan: monclaw config init"
+echo "Mulai dengan: monclaw setup"

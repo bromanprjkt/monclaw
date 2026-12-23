@@ -48,7 +48,7 @@ try {
         Write-Host "$InstallDir ditambahkan ke PATH pengguna."
     }
     Write-Host "MonClaw $Version terpasang di $InstallDir\monclaw.exe"
-    Write-Host "Mulai dengan: monclaw config init"
+    Write-Host "Mulai dengan: monclaw setup"
 } finally {
     Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

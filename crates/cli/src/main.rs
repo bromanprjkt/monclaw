@@ -6,18 +6,26 @@ use monclaw_gateway::Gateway;
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
+mod setup;
+mod update;
+mod extra;
+
 const BANTUAN: &str = "\
 MonClaw — agen AI pribadi (versi Rust)
 
 Penggunaan: monclaw <perintah> [argumen]
 
 Perintah:
+  setup | onboard | --setup           Wizard penyiapan (provider, API key, workspace, gateway, kanal)
   agent [--session <id>] <pesan...>   Kirim pesan ke agen (tanpa pesan: mode interaktif)
   gateway                             Jalankan gateway HTTP
   daemon                              Gateway + cron/heartbeat + balas-otomatis kanal (env token)
   status                              Tampilkan status & konfigurasi ringkas
   doctor                              Periksa kesehatan instalasi
-  config show|init                    Tampilkan / buat berkas konfigurasi
+  config show|init|get|set|unset|validate|file  Konfigurasi
+  dashboard|health|sessions|agents    Control UI, kesehatan gateway, sesi, agen
+  backup create|reset --force         Cadangan state / reset config
+  message send --channel <k> --target <id> <teks>  Kirim pesan kanal
   models                              Daftar provider & model dikenal
   profile list [--json]               Daftar profil
   profile create <nama>               Buat profil baru
@@ -35,6 +43,7 @@ Perintah:
   mcp list|tools <server>             Server MCP di config
   migrate [berkas.db lama]            Migrasi state JSON/SQLite lama ke SQLite
   subagent <tugas...>                 Jalankan subagen sesi terpisah
+  update [--check]                    Perbarui dari GitHub Releases
   --version                           Versi
   --help                              Bantuan ini
 
@@ -50,7 +59,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn jalankan(args: &[String]) -> Hasil<()> {
+fn jalankan(args_awal: &[String]) -> Hasil<()> {
+    // Flag global ala OpenClaw: --profile <nama>, --no-color, --log-level <x>
+    let mut args: Vec<String> = vec![];
+    let mut i = 0;
+    while i < args_awal.len() {
+        let a = &args_awal[i];
+        if a == "--profile" { i += 1; if let Some(v) = args_awal.get(i) { std::env::set_var("MONCLAW_PROFILE", v); } }
+        else if let Some(v) = a.strip_prefix("--profile=") { std::env::set_var("MONCLAW_PROFILE", v); }
+        else if a == "--no-color" { std::env::set_var("NO_COLOR", "1"); }
+        else if a == "--log-level" { i += 1; }
+        else if a.starts_with("--log-level=") || a == "--dev" {}
+        else { args.push(a.clone()); }
+        i += 1;
+    }
+    setup::muat_env_state();
     let perintah = args.first().map(|s| s.as_str()).unwrap_or("--help");
     let sisa = &args[args.len().min(1)..];
     match perintah {
@@ -58,10 +81,23 @@ fn jalankan(args: &[String]) -> Hasil<()> {
         "--version" | "-V" | "version" => {
             println!("monclaw {} (rust)", env!("CARGO_PKG_VERSION")); Ok(())
         }
-        "status" => status(),
-        "doctor" => doctor(),
+        "setup" | "onboard" | "configure" | "--setup" | "--onboard" => setup::setup_cmd(sisa),
+        "dashboard" => extra::dashboard_cmd(),
+        "health" => extra::health_cmd(),
+        "sessions" => extra::sessions_cmd(sisa),
+        "agents" => extra::agents_cmd(sisa),
+        "backup" => extra::backup_cmd(sisa),
+        "reset" => extra::reset_cmd(sisa),
+        "message" => extra::message_cmd(sisa),
+        "completion" => extra::completion_cmd(sisa),
+        "chat" | "tui" | "terminal" => agent_cmd(sisa),
+        "docs" => { println!("Dokumentasi MonClaw: https://github.com/bromanprjkt/monclaw#readme"); println!("{BANTUAN}"); Ok(()) }
+        "transcripts" => extra::transcripts_cmd(sisa),
+        "update" => update::update_cmd(sisa),
+        "status" => status(sisa),
+        "doctor" => doctor(sisa),
         "config" => config_cmd(sisa),
-        "models" => models(),
+        "models" => models_cmd(sisa),
         "profile" => profile_cmd(sisa),
         "memory" => memory_cmd(sisa),
         "tools" => {
@@ -71,15 +107,16 @@ fn jalankan(args: &[String]) -> Hasil<()> {
             Ok(())
         }
         "daemon" => daemon_cmd(),
-        "gateway" => {
-            let config = Config::muat()?;
-            Gateway::baru(config, direktori_state()?).jalankan()
-        }
+        "gateway" => match sisa.first().map(|s| s.as_str()) {
+            Some("status") | Some("health") | Some("probe") => extra::health_cmd(),
+            _ => { let config = Config::muat()?;
+                   Gateway::baru(config, direktori_state()?).jalankan() }
+        },
         "agent" => agent_cmd(sisa),
         "channels" => channels_cmd(sisa),
-        "plugins" => plugins_cmd(),
-        "skills" => skills_cmd(),
-        "cron" => cron_cmd(sisa),
+        "plugins" => plugins_cmd(sisa),
+        "skills" => skills_cmd(sisa),
+        "cron" | "automations" => cron_cmd(sisa),
         "mcp" => mcp_cmd(sisa),
         "migrate" => migrate_cmd(sisa),
         "subagent" => subagent_cmd(sisa),
@@ -87,8 +124,15 @@ fn jalankan(args: &[String]) -> Hasil<()> {
     }
 }
 
-fn status() -> Hasil<()> {
+fn status(args: &[String]) -> Hasil<()> {
     let config = Config::muat()?;
+    if args.iter().any(|a| a == "--json") {
+        println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"),
+            "profile": nama_profil_aktif(), "model": config.agents.model,
+            "gateway": format!("http://{}:{}", config.gateway.host, config.gateway.port),
+            "config": jalur_config()?.display().to_string()}));
+        return Ok(());
+    }
     println!("MonClaw {} (rust)", env!("CARGO_PKG_VERSION"));
     println!("Profil aktif : {}", nama_profil_aktif());
     println!("State dir    : {}", direktori_state()?.display());
@@ -100,7 +144,17 @@ fn status() -> Hasil<()> {
     Ok(())
 }
 
-fn doctor() -> Hasil<()> {
+fn doctor(args: &[String]) -> Hasil<()> {
+    if args.iter().any(|a| a == "--fix" || a == "--repair") {
+        let state = direktori_state()?;
+        std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+        if !jalur_config()?.exists() { Config::default().simpan_ke(&jalur_config()?)?; println!("[fix] Config dibuat. Jalankan monclaw setup untuk wizard."); }
+    }
+    if args.iter().any(|a| a == "--json") {
+        let ok = Config::muat().is_ok();
+        println!("{}", serde_json::json!({"ok": ok, "stateDir": direktori_state()?.display().to_string()}));
+        return if ok { Ok(()) } else { Err("Config tidak valid".into()) };
+    }
     let mut masalah = 0;
     let state = direktori_state()?;
     println!("[{}] State dir: {}", if state.exists() { "ok" } else { "info" }, state.display());
@@ -129,6 +183,7 @@ fn doctor() -> Hasil<()> {
 }
 
 fn config_cmd(args: &[String]) -> Hasil<()> {
+    if let Some(hasil) = extra::config_lanjut(args) { return hasil; }
     match args.first().map(|s| s.as_str()) {
         Some("show") | None => {
             println!("{}", serde_json::to_string_pretty(&Config::muat()?).unwrap());
@@ -145,7 +200,22 @@ fn config_cmd(args: &[String]) -> Hasil<()> {
     }
 }
 
-fn models() -> Hasil<()> {
+fn models_cmd(args: &[String]) -> Hasil<()> {
+    match args.first().map(|s| s.as_str()) {
+        Some("set") => {
+            let model = args.get(1).ok_or("Penggunaan: monclaw models set <provider/model>")?;
+            let mut c = Config::muat()?; c.agents.model = model.clone();
+            c.simpan_ke(&jalur_config()?)?; println!("Model aktif: {model}"); Ok(())
+        }
+        Some("status") => { let c = Config::muat()?;
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", serde_json::json!({"model": c.agents.model, "fallbacks": c.agents.fallback_models}));
+            } else { println!("Model aktif: {}", c.agents.model); } Ok(()) }
+        Some("list") | None => models(args.iter().any(|a| a == "--json")),
+        Some(lain) => Err(format!("Sub-perintah models tidak dikenal: {lain} (list|status|set)")),
+    }
+}
+fn models(json: bool) -> Hasil<()> {
     let config = Config::muat()?;
     // Provider bawaan + preset kompatibel + provider config pengguna
     // (mis. base_url kustom) — yang terakhir dulu tidak tampil.
@@ -156,6 +226,10 @@ fn models() -> Hasil<()> {
     }
     for nama in config.models.providers.keys() {
         if !daftar.iter().any(|d| d == nama) { daftar.push(nama.clone()); }
+    }
+    if json {
+        println!("{}", serde_json::json!({"providers": daftar, "model": config.agents.model}));
+        return Ok(());
     }
     let (provider_aktif, _) = monclaw_providers::pisah_model(&config.agents.model);
     if !daftar.iter().any(|d| d == &provider_aktif) {
@@ -264,16 +338,30 @@ fn memory_cmd(args: &[String]) -> Hasil<()> {
 fn agent_cmd(args: &[String]) -> Hasil<()> {
     let mut id_sesi = "utama".to_string();
     let mut stream = false;
+    let mut json = false;
+    let mut model_timpa: Option<String> = None;
     let mut kata: Vec<String> = vec![];
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--stream" { stream = true; i += 1; }
+        else if args[i] == "--json" { json = true; i += 1; }
+        else if args[i] == "-m" || args[i] == "--message" {
+            kata.push(args.get(i + 1).cloned().ok_or("--message butuh teks")?); i += 2;
+        }
+        else if args[i] == "--model" {
+            model_timpa = args.get(i + 1).cloned(); i += 2;
+        }
+        else if args[i] == "--timeout" || args[i] == "--session-key" || args[i] == "--session-id" {
+            if args[i] != "--timeout" { id_sesi = args.get(i + 1).cloned().unwrap_or(id_sesi); }
+            i += 2;
+        }
         else if args[i] == "--session" {
             id_sesi = args.get(i + 1).cloned().ok_or("--session butuh id")?;
             i += 2;
         } else { kata.push(args[i].clone()); i += 1; }
     }
-    let config = Config::muat()?;
+    let mut config = Config::muat()?;
+    if let Some(m) = &model_timpa { config.agents.model = m.clone(); }
     let state = direktori_state()?;
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let agen = Agen::dari_config(&config, &state)?;
@@ -294,7 +382,8 @@ fn agent_cmd(args: &[String]) -> Hasil<()> {
         }
         let h = agen.putaran(&mut sesi, &masukan)?;
         sesi.simpan(&state)?;
-        println!("{}", h.jawaban);
+        if json { println!("{}", serde_json::json!({"reply": h.jawaban, "model": config.agents.model, "session": id_sesi})); }
+        else { println!("{}", h.jawaban); }
         return Ok(());
     }
     println!("MonClaw interaktif (sesi {id_sesi}, model {}). Ketik /keluar untuk berhenti.",
@@ -321,7 +410,7 @@ fn agent_cmd(args: &[String]) -> Hasil<()> {
 
 fn channels_cmd(args: &[String]) -> Hasil<()> {
     match args.first().map(|s| s.as_str()) {
-        Some("list") | None => {
+        Some("list") | Some("status") | None => {
             for nama in monclaw_channels::daftar_kanal() {
                 let status = match monclaw_channels::kanal_dari_env(nama) {
                     Ok(_) => "token terisi",
@@ -359,7 +448,7 @@ fn dirs_ext(state: &std::path::Path, nama: &str) -> Vec<std::path::PathBuf> {
     vec![state.join(nama), state.join("workspace").join(nama)]
 }
 
-fn plugins_cmd() -> Hasil<()> {
+fn plugins_cmd(_args: &[String]) -> Hasil<()> {
     let state = direktori_state()?;
     let plugins = monclaw_extensions::muat_plugin(&dirs_ext(&state, "plugins"));
     if plugins.is_empty() {
@@ -375,7 +464,7 @@ fn plugins_cmd() -> Hasil<()> {
     Ok(())
 }
 
-fn skills_cmd() -> Hasil<()> {
+fn skills_cmd(_args: &[String]) -> Hasil<()> {
     let state = direktori_state()?;
     let skills = monclaw_extensions::muat_skill(&dirs_ext(&state, "skills"));
     if skills.is_empty() {
@@ -415,7 +504,7 @@ fn cron_cmd(args: &[String]) -> Hasil<()> {
             println!("Tugas {id} ditambahkan: {expr} (UTC)");
             Ok(())
         }
-        Some("remove") => {
+        Some("remove") | Some("rm") => {
             let id = args.get(1).ok_or("Penggunaan: monclaw cron remove <id>")?;
             let mut tugas = monclaw_extensions::muat_tugas_cron(&state)?;
             let sebelum = tugas.len();
@@ -425,7 +514,21 @@ fn cron_cmd(args: &[String]) -> Hasil<()> {
             println!("Tugas {id} dihapus.");
             Ok(())
         }
-        Some("run-due") => {
+        Some("enable") | Some("disable") | Some("show") => {
+            let id = args.get(1).ok_or("Penggunaan: monclaw cron enable|disable|show <id>")?;
+            let mut tugas = monclaw_extensions::muat_tugas_cron(&state)?;
+            let t = tugas.iter_mut().find(|t| &t.id == id)
+                .ok_or_else(|| format!("Tugas {id} tidak ditemukan"))?;
+            match args[0].as_str() {
+                "enable" => t.enabled = true,
+                "disable" => t.enabled = false,
+                _ => { println!("{} [{}] {} — {}", t.id, if t.enabled {"aktif"} else {"mati"}, t.expr, t.prompt); return Ok(()); }
+            }
+            monclaw_extensions::simpan_tugas_cron(&state, &tugas)?;
+            println!("Tugas {id} {}.", if args[0] == "enable" { "diaktifkan" } else { "dimatikan" });
+            Ok(())
+        }
+        Some("run-due") | Some("run") => {
             // Jalankan tugas yang jatuh tempo sekarang (sekali jalan; untuk
             // daemon, panggil berkala dari gateway/systemd timer).
             let config = Config::muat()?;
@@ -459,6 +562,26 @@ fn mcp_cmd(args: &[String]) -> Hasil<()> {
                 println!("{nama}: {}", srv.command.join(" "));
             }
             Ok(())
+        }
+        Some("add") | Some("set") => {
+            let nama = args.get(1).ok_or("Penggunaan: monclaw mcp add <nama> <perintah...>")?;
+            if args.len() < 3 { return Err("Perintah server MCP wajib".into()); }
+            let mut c = Config::muat()?;
+            c.mcp_servers.insert(nama.clone(), McpServerConfig { command: args[2..].to_vec() });
+            c.simpan_ke(&jalur_config()?)?;
+            println!("Server MCP {nama} disimpan."); Ok(())
+        }
+        Some("unset") | Some("remove") => {
+            let nama = args.get(1).ok_or("Penggunaan: monclaw mcp unset <nama>")?;
+            let mut c = Config::muat()?;
+            if c.mcp_servers.remove(nama).is_none() { return Err(format!("Server MCP {nama} tidak ada")); }
+            c.simpan_ke(&jalur_config()?)?;
+            println!("Server MCP {nama} dihapus."); Ok(())
+        }
+        Some("show") | Some("status") => {
+            let nama = args.get(1).ok_or("Penggunaan: monclaw mcp show <nama>")?;
+            let srv = config.mcp_servers.get(nama).ok_or_else(|| format!("Server MCP {nama} tidak ada"))?;
+            println!("{nama}: {}", srv.command.join(" ")); Ok(())
         }
         Some("tools") => {
             let nama = args.get(1).ok_or("Penggunaan: monclaw mcp tools <server>")?;
