@@ -42,13 +42,45 @@ dilisensikan di bawah lisensi MIT. Lihat berkas `LICENSE` untuk detailnya.
 - **Jaringan** — menghormati variabel proxy `HTTPS_PROXY`, `HTTP_PROXY`,
   `ALL_PROXY`, dan `NO_PROXY`.
 
-## Memulai
+## Instalasi
+
+### Linux dan macOS
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bromanprjkt/monclaw/main/install.sh | sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/bromanprjkt/monclaw/main/install.ps1 | iex
+```
+
+Skrip instalasi mengunduh binary rilis terbaru untuk platform Anda,
+memverifikasi checksum SHA-256, dan memasangnya ke `~/.local/bin`
+(Linux/macOS) atau `%LOCALAPPDATA%\Programs\MonClaw` (Windows).
+Versi tertentu dapat dipilih dengan variabel lingkungan
+`MONCLAW_VERSION`, misalnya `MONCLAW_VERSION=v0.1.0`.
+
+Binary untuk Linux (x86_64 dan ARM64), macOS (Intel dan Apple
+Silicon), dan Windows (x86_64) juga tersedia untuk diunduh manual di
+[halaman Releases](https://github.com/bromanprjkt/monclaw/releases).
+
+### Dari kode sumber
 
 Prasyarat: toolchain Rust (edisi 2021).
 
 ```sh
 cargo build --release
 ./target/release/monclaw config init
+```
+
+## Memulai
+
+Setelah terpasang, buat konfigurasi awal:
+
+```sh
+monclaw config init
 ```
 
 Perintah `config init` membuat berkas konfigurasi awal di
@@ -58,7 +90,7 @@ variabel lingkungan:
 
 ```sh
 export ANTHROPIC_API_KEY=...
-./target/release/monclaw agent --stream "halo"
+monclaw agent --stream "halo"
 ```
 
 Untuk mencoba tanpa API key, atur `agents.model` ke `mock/mock`.
@@ -66,7 +98,7 @@ Untuk mencoba tanpa API key, atur `agents.model` ke `mock/mock`.
 Menjalankan gateway beserta Control UI:
 
 ```sh
-./target/release/monclaw gateway
+monclaw gateway
 # Control UI di http://127.0.0.1:18789/
 ```
 
@@ -78,7 +110,7 @@ terkonfigurasi):
 
 ```sh
 export TELEGRAM_BOT_TOKEN=...
-./target/release/monclaw daemon
+monclaw daemon
 ```
 
 ## Perintah CLI
