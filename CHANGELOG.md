@@ -2,7 +2,7 @@
 
 Semua perubahan penting MonClaw dicatat di berkas ini.
 
-## Belum dirilis
+## v0.1.4 — 2026-12-24
 
 ### Ditambahkan
 

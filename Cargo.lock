@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-agent"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monclaw-core",
  "monclaw-extensions",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-channels"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "hmac",
  "monclaw-core",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monclaw-agent",
  "monclaw-channels",
@@ -509,7 +509,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "native-tls",
  "rusqlite",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-extensions"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monclaw-core",
  "serde",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-gateway"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monclaw-agent",
  "monclaw-channels",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-providers"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monclaw-core",
  "serde",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "monclaw-tools"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "monclaw-core",
  "serde",
