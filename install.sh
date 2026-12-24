@@ -50,6 +50,11 @@ if curl -fsSL -o "$tmp/$archive.sha256" "$base/$archive.sha256" 2>/dev/null; the
     else shasum -a 256 -c "$archive.sha256"; fi)
 fi
 
+daemon_jalan=0
+if [ -x "$INSTALL_DIR/monclaw" ] && "$INSTALL_DIR/monclaw" daemon status --json 2>/dev/null | grep -q '"running": true'; then
+  daemon_jalan=1
+fi
+
 tar -xzf "$tmp/$archive" -C "$tmp"
 mkdir -p "$INSTALL_DIR"
 install -m 0755 "$tmp/monclaw" "$INSTALL_DIR/monclaw"
@@ -60,4 +65,8 @@ case ":$PATH:" in
   *) echo "Tambahkan $INSTALL_DIR ke PATH, lalu jalankan: monclaw setup" ;;
 esac
 "$INSTALL_DIR/monclaw" --help >/dev/null 2>&1 || true
+if [ "$daemon_jalan" = 1 ]; then
+  echo "Merestart daemon agar memakai versi baru..."
+  "$INSTALL_DIR/monclaw" daemon restart || echo "Restart daemon gagal; jalankan: monclaw daemon restart" >&2
+fi
 echo "Mulai dengan: monclaw setup"

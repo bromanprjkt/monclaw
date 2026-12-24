@@ -476,6 +476,34 @@ pub(crate) fn daemon_status_json(state: &Path) -> Value {
         "log": state.join("daemon.log").display().to_string()})
 }
 
+/// Restart daemon setelah update binary: hanya bila daemon sedang jalan
+/// atau service auto-start terpasang (supaya binary baru yang dipakai,
+/// bukan proses lama). Mengembalikan pesan untuk dicetak.
+pub(crate) fn restart_daemon_setelah_update() -> String {
+    let state = match direktori_state() { Ok(s) => s, Err(e) => return format!("Daemon tidak direstart: {e}") };
+    let v = daemon_status_json(&state);
+    let jalan = v["running"].as_bool().unwrap_or(false);
+    let terpasang = v["serviceInstalled"].as_bool().unwrap_or(false);
+    if !jalan && !terpasang {
+        return "Daemon tidak jalan dan service belum terpasang; tidak ada yang direstart.".into();
+    }
+    println!("Merestart daemon agar memakai versi baru…");
+    match daemon_service_cmd(&["restart".into()]) {
+        Some(Ok(())) => {
+            // Beri waktu proses baru naik, lalu verifikasi jujur.
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if daemon_status_json(&state)["running"].as_bool().unwrap_or(false) {
+                    return "Daemon direstart dan jalan dengan versi baru.".into();
+                }
+            }
+            "Daemon direstart, tetapi belum terkonfirmasi jalan; cek `monclaw daemon status` dan `monclaw daemon logs`.".into()
+        }
+        Some(Err(e)) => format!("Restart daemon gagal: {e}. Jalankan `monclaw daemon restart` manual."),
+        None => "Restart daemon tidak tersedia.".into(),
+    }
+}
+
 /// `daemon install|start|stop|status|restart|uninstall|logs`.
 /// Mengembalikan None untuk `daemon`/`daemon run` (foreground, di main).
 pub fn daemon_service_cmd(args: &[String]) -> Option<Hasil<()>> {

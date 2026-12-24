@@ -48,17 +48,20 @@ pub fn versi_terbaru() -> Hasil<String> {
 
 pub fn update_cmd(args: &[String]) -> Hasil<()> {
     let mut cek_saja = false;
+    let mut tanpa_restart = false;
     let mut versi_pilihan: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--check" => cek_saja = true,
+            "--no-restart" => tanpa_restart = true,
             "--yes" | "-y" => {}
             "--version" => { i += 1; versi_pilihan = args.get(i).cloned(); }
             "--help" | "-h" => {
-                println!("Penggunaan: monclaw update [--check] [--version vX.Y.Z]\n\
+                println!("Penggunaan: monclaw update [--check] [--version vX.Y.Z] [--no-restart]\n\
                           Periksa/pasang rilis terbaru dari github.com/{REPO}/releases.\n\
-                          --check hanya memeriksa tanpa memasang.");
+                          --check hanya memeriksa tanpa memasang.\n\
+                          Daemon yang jalan direstart otomatis setelah update; --no-restart melewatinya.");
                 return Ok(());
             }
             lain if lain.starts_with("--version=") => {
@@ -132,6 +135,11 @@ pub fn update_cmd(args: &[String]) -> Hasil<()> {
             let _ = std::fs::remove_file(&cadangan);
             let _ = std::fs::remove_dir_all(&tmp);
             println!("MonClaw {tag} terpasang di {}.", bin_saat_ini.display());
+            if tanpa_restart {
+                println!("Restart daemon dilewati (--no-restart); daemon lama masih memakai versi sebelumnya sampai direstart.");
+            } else {
+                println!("{}", crate::lanjut::restart_daemon_setelah_update());
+            }
             Ok(())
         }
         Err(e) => {

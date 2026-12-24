@@ -2,6 +2,19 @@
 
 Semua perubahan penting MonClaw dicatat di berkas ini.
 
+## Belum dirilis
+
+### Diubah
+
+- **Update merestart daemon** — `monclaw update` (dan `install.sh` saat
+  memasang di atas instalasi lama) merestart daemon yang sedang jalan
+  secara otomatis setelah binary baru terpasang, lalu memverifikasi
+  daemon jalan lagi. Lewati dengan `monclaw update --no-restart`.
+- **Control UI tertanam** — tampilan dirombak mengikuti Control UI
+  OpenClaw: sidebar navigasi, palet gelap dengan aksen merah, header
+  sesi, pesan asisten tanpa gelembung, composer kartu membulat, render
+  markdown, dan jawaban streaming.
+
 ## v0.1.4 — 2026-12-24
 
 ### Ditambahkan

@@ -76,7 +76,7 @@ Perintah:
   mcp list|tools <server>             Server MCP di config
   migrate [berkas.db lama]            Migrasi state JSON/SQLite lama ke SQLite
   subagent <tugas...>                 Jalankan subagen sesi terpisah
-  update [--check]                    Perbarui dari GitHub Releases
+  update [--check] [--no-restart]     Perbarui dari GitHub Releases; daemon direstart otomatis
   --version                           Versi
   --help                              Bantuan ini
 
